@@ -9,16 +9,16 @@
 #include "WeaponBobStruct.h"
 #include "WeaponSwayStruct.h"
 #include "WeaponRecoilStruct.h"
-#include "CPP_WeaponAnimComponent.generated.h"
+#include "CPP_WeaponAnimComponent_OLD.generated.h"
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent), Blueprintable)
-class WEAPONANIMPLUGIN_API UCPP_WeaponAnimComponent : public UActorComponent
+class WEAPONANIMPLUGIN_API UCPP_WeaponAnimComponent_OLD : public UActorComponent
 {
 	GENERATED_BODY()
 
 public:
 	// Sets default values for this component's properties
-	UCPP_WeaponAnimComponent();
+	UCPP_WeaponAnimComponent_OLD();
 
 protected:
 	// Called when the game starts

@@ -1,12 +1,16 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
-#include "CPP_WeaponAnimComponent.h"
+#include "CPP_WeaponAnimComponent_OLD.h"
+
+#include "Camera/CameraShakeBase.h"
+#include "Curves/CurveFloat.h"
+#include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Math/UnrealMathUtility.h"
 
 // Sets default values for this component's properties
-UCPP_WeaponAnimComponent::UCPP_WeaponAnimComponent()
+UCPP_WeaponAnimComponent_OLD::UCPP_WeaponAnimComponent_OLD()
 {
 	PrimaryComponentTick.bCanEverTick = true;
 	//Base模块默认值
@@ -46,7 +50,7 @@ UCPP_WeaponAnimComponent::UCPP_WeaponAnimComponent()
 }
 
 // Called when the game starts
-void UCPP_WeaponAnimComponent::BeginPlay()
+void UCPP_WeaponAnimComponent_OLD::BeginPlay()
 {
 	Super::BeginPlay();
 	if (!PlayAnimationOnStart){
@@ -57,14 +61,14 @@ void UCPP_WeaponAnimComponent::BeginPlay()
 	// ...
 }
 
-void UCPP_WeaponAnimComponent::TrySetController(){
+void UCPP_WeaponAnimComponent_OLD::TrySetController(){
 	if (OwnerPawn)
 	{
 	    Controller = Cast<APlayerController>(OwnerPawn->GetController()); // 获取玩家控制器
 	}
 }
 
-void UCPP_WeaponAnimComponent::Init(USceneComponent *WeaponRootToSet, USceneComponent *SightToSet, USceneComponent *CameraRootToSet)
+void UCPP_WeaponAnimComponent_OLD::Init(USceneComponent *WeaponRootToSet, USceneComponent *SightToSet, USceneComponent *CameraRootToSet)
 {
 	WeaponRoot = WeaponRootToSet;
 	Sight = SightToSet;
@@ -95,7 +99,7 @@ void UCPP_WeaponAnimComponent::Init(USceneComponent *WeaponRootToSet, USceneComp
 		SetComponentTickEnabled(false);
 	}
 }
-void UCPP_WeaponAnimComponent::SetSight(USceneComponent* SightToSet, float Offset, FRotator SightRotation, FName BaseName){
+void UCPP_WeaponAnimComponent_OLD::SetSight(USceneComponent* SightToSet, float Offset, FRotator SightRotation, FName BaseName){
 	Sight = SightToSet;
 	TargetADSXOffset = Offset;
 	if (WeaponRoot && CameraRoot && Sight) {
@@ -114,19 +118,19 @@ void UCPP_WeaponAnimComponent::SetSight(USceneComponent* SightToSet, float Offse
 		ADSBaseRotation = SightRotation;
 	}
 }
-void UCPP_WeaponAnimComponent::SetInputVector(FVector Vector)
+void UCPP_WeaponAnimComponent_OLD::SetInputVector(FVector Vector)
 {
 	InputVector = Vector;
 	InputVector2D = FVector2D(Vector.X, Vector.Y);
 }
 
-void UCPP_WeaponAnimComponent::SetInputRotator(FRotator Rotator)
+void UCPP_WeaponAnimComponent_OLD::SetInputRotator(FRotator Rotator)
 {
 	InputRotator = Rotator;
 }
 
 // Called every frame
-void UCPP_WeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction *ThisTickFunction)
+void UCPP_WeaponAnimComponent_OLD::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction *ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	//UpdateSettings();
@@ -181,13 +185,13 @@ void UCPP_WeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickTyp
 	}
 }
 
-void UCPP_WeaponAnimComponent::UpdateRecoilEnd()
+void UCPP_WeaponAnimComponent_OLD::UpdateRecoilEnd()
 {
 	RecoilTargetOffset = JitterVector(CurrentRecoilStruct.RecoilOffset, CurrentRecoilStruct.RecoilOffsetJitter);
 	RecoilRotationTargetOffset = JitterVector(CurrentRecoilStruct.RecoilRotationOffset, CurrentRecoilStruct.RecoilRotationOffsetJitter);
 }
 
-void UCPP_WeaponAnimComponent::StartRecoilAnim()
+void UCPP_WeaponAnimComponent_OLD::StartRecoilAnim()
 {
 	UpdateRecoilEnd();
 	CurrentRecoilTime = 0.f;
@@ -202,7 +206,7 @@ void UCPP_WeaponAnimComponent::StartRecoilAnim()
 	}
 }
 
-FVector UCPP_WeaponAnimComponent::JitterVector(FVector Input, FVector Jitter)
+FVector UCPP_WeaponAnimComponent_OLD::JitterVector(FVector Input, FVector Jitter)
 {
 	float X = FMath::RandRange(Input.X - Jitter.X / 2, Input.X + Jitter.X / 2);
 	float Y = FMath::RandRange(Input.Y - Jitter.Y / 2, Input.Y + Jitter.Y / 2);
@@ -210,7 +214,7 @@ FVector UCPP_WeaponAnimComponent::JitterVector(FVector Input, FVector Jitter)
 	return FVector(X, Y, Z);
 }
 
-void UCPP_WeaponAnimComponent::StartADS()
+void UCPP_WeaponAnimComponent_OLD::StartADS()
 {
 	ToADS = true;
 	PlayingADSAnimation = true;
@@ -218,7 +222,7 @@ void UCPP_WeaponAnimComponent::StartADS()
 	UpdateSettings();
 }
 
-void UCPP_WeaponAnimComponent::EndADS()
+void UCPP_WeaponAnimComponent_OLD::EndADS()
 {
 	ToADS = false;
 	IsAiming = false;
@@ -226,13 +230,13 @@ void UCPP_WeaponAnimComponent::EndADS()
 	//CurrentADSTime = 0.f;
 	UpdateSettings();
 }
-void UCPP_WeaponAnimComponent::UpdateSway()
+void UCPP_WeaponAnimComponent_OLD::UpdateSway()
 {
 	float Yaw = FMath::Clamp(InputRotator.Yaw * CurrentSwayStruct.SwayYawMultiplier * -1, -CurrentSwayStruct.SwayYawMax / 2, CurrentSwayStruct.SwayYawMax / 2);
 	float Pitch = FMath::Clamp(InputRotator.Pitch * CurrentSwayStruct.SwayPitchMultiplier, -CurrentSwayStruct.SwayPitchMax / 2, CurrentSwayStruct.SwayPitchMax / 2);
 	TargetSway = FRotator(Pitch, Yaw, 0.f);
 }
-void UCPP_WeaponAnimComponent::UpdateBob()
+void UCPP_WeaponAnimComponent_OLD::UpdateBob()
 {
 	// 根据移动状态设置参数
 	float multiplier = 1.f;
@@ -257,7 +261,7 @@ void UCPP_WeaponAnimComponent::UpdateBob()
 	BobResult = FVector(0.f, Y, Z);
 	BobResultRot = FRotator(Pitch, Yaw, 0.f);
 }
-void UCPP_WeaponAnimComponent::ADSCorrection(FVector TotalOffset, FRotator TotalRotationOffset, float DeltaTime)
+void UCPP_WeaponAnimComponent_OLD::ADSCorrection(FVector TotalOffset, FRotator TotalRotationOffset, float DeltaTime)
 {
 	// 对瞄具位置进行插值更新，用于切换瞄具的情况
 	CurrentSightOffset = FMath::Lerp(CurrentSightOffset, TargetSightOffset, SqrtAlpha(DeltaTime, SightOffsetInterpolationRate));
@@ -289,7 +293,7 @@ void UCPP_WeaponAnimComponent::ADSCorrection(FVector TotalOffset, FRotator Total
 	FVector PredictedDeviation = PredictedSightLocation - FVector(CurrentADSXOffset, 0.f, 0.f) - CurrentRecoilOffset - CurrentRecoilGradualOffset - FVector(0.f, 0.f, CurrentJumpOffset);
 	TargetADSCorrection = -1 * PredictedDeviation * ADSAlpha;
 }
-void UCPP_WeaponAnimComponent::UpdateMovementOffset()
+void UCPP_WeaponAnimComponent_OLD::UpdateMovementOffset()
 {
 	if (IsAiming || PlayingADSAnimation) {
 		TargetMovementOffset = FVector::ZeroVector;
@@ -301,31 +305,31 @@ void UCPP_WeaponAnimComponent::UpdateMovementOffset()
 	}
 	TargetMovementRotationOffset = InputVector.X * MovementRotationOffsetMax;
 }
-void UCPP_WeaponAnimComponent::UpdateSettings_Implementation(){}
-void UCPP_WeaponAnimComponent::StartJump()
+void UCPP_WeaponAnimComponent_OLD::UpdateSettings_Implementation(){}
+void UCPP_WeaponAnimComponent_OLD::StartJump()
 {
 	if (CurrentJumpState == EJumpState::Default) {
 		CurrentJumpState = EJumpState::Start;
 	}
 }
-void UCPP_WeaponAnimComponent::MidAir()
+void UCPP_WeaponAnimComponent_OLD::MidAir()
 {
 	if (CurrentJumpState != EJumpState::Start) {
 		CurrentJumpState = EJumpState::MidAir;
 	}
 }
-void UCPP_WeaponAnimComponent::EndJump()
+void UCPP_WeaponAnimComponent_OLD::EndJump()
 {
     if (CurrentJumpState == EJumpState::MidAir || CurrentJumpState == EJumpState::Start) {
 		CurrentJumpState = EJumpState::Land;
 	}
 }
-void UCPP_WeaponAnimComponent::UpdateJump(float DeltaTime){
+void UCPP_WeaponAnimComponent_OLD::UpdateJump(float DeltaTime){
 	UpdateJumpState();
 	CurrentJumpOffset = FMath::Lerp(CurrentJumpOffset, *TargetJumpOffset * 	JumpMultiplier, SqrtAlpha(DeltaTime, *CurrentJumpInterpolationRate));
 }
 
-void UCPP_WeaponAnimComponent::UpdateJumpState()
+void UCPP_WeaponAnimComponent_OLD::UpdateJumpState()
 {
 		switch (CurrentJumpState){
 			case EJumpState::Default:
@@ -351,14 +355,14 @@ void UCPP_WeaponAnimComponent::UpdateJumpState()
 		}
 	}
 }
-void UCPP_WeaponAnimComponent::SetTilt(int Direction){
+void UCPP_WeaponAnimComponent_OLD::SetTilt(int Direction){
 	if (Direction == TiltDirection){
 		TiltDirection = 0;
 	}else{
 		TiltDirection = Direction;
 	}
 }
-void UCPP_WeaponAnimComponent::UpdateTilt(float DeltaTime){
+void UCPP_WeaponAnimComponent_OLD::UpdateTilt(float DeltaTime){
     	// 侧头处理
 	float Alpha = SqrtAlpha(DeltaTime, TiltInterpolationRate);
 	switch (TiltDirection)
@@ -382,7 +386,7 @@ void UCPP_WeaponAnimComponent::UpdateTilt(float DeltaTime){
 	}
 }
 
-float UCPP_WeaponAnimComponent::SqrtAlpha(float DeltaTime, float Rate)
+float UCPP_WeaponAnimComponent_OLD::SqrtAlpha(float DeltaTime, float Rate)
 {
 	// 使用平方根插值
 	float Alpha = 0.f;
@@ -390,7 +394,7 @@ float UCPP_WeaponAnimComponent::SqrtAlpha(float DeltaTime, float Rate)
 	Alpha = 1 - FMath::Square(1 - Alpha); // 二次缓出
 	return Alpha;
 }
-void UCPP_WeaponAnimComponent::UpdateRecoil(float DeltaTime){
+void UCPP_WeaponAnimComponent_OLD::UpdateRecoil(float DeltaTime){
 	if (IsPlayingRecoilAnim && RecoilCurve)
 	{
 		CurrentRecoilTime = FMath::Clamp(CurrentRecoilTime + DeltaTime, 0.f, RecoilAnimTime);
@@ -414,7 +418,7 @@ void UCPP_WeaponAnimComponent::UpdateRecoil(float DeltaTime){
 	}
 }
 
-void UCPP_WeaponAnimComponent::SetBase(FName BaseName){
+void UCPP_WeaponAnimComponent_OLD::SetBase(FName BaseName){
 	if (BaseStates.Contains(BaseName)){
 		TargetBaseTransform = BaseStates[BaseName];
 	}else{
@@ -425,7 +429,7 @@ void UCPP_WeaponAnimComponent::SetBase(FName BaseName){
 	}
 }
 
-void UCPP_WeaponAnimComponent::SetRecoil(FName RecoilName){
+void UCPP_WeaponAnimComponent_OLD::SetRecoil(FName RecoilName){
 	if (RecoilStates.Contains(RecoilName)){
 		CurrentRecoilStruct = RecoilStates[RecoilName];
 	}else{
@@ -433,7 +437,7 @@ void UCPP_WeaponAnimComponent::SetRecoil(FName RecoilName){
 	}
 }
 
-void UCPP_WeaponAnimComponent::SetStaticBob(FName BobName){
+void UCPP_WeaponAnimComponent_OLD::SetStaticBob(FName BobName){
 	if (BobStates.Contains(BobName)){
 		CurrentStaticBob = BobStates[BobName];
 	}else{
@@ -441,7 +445,7 @@ void UCPP_WeaponAnimComponent::SetStaticBob(FName BobName){
 	}
 }
 
-void UCPP_WeaponAnimComponent::SetMovementBob(FName BobName){
+void UCPP_WeaponAnimComponent_OLD::SetMovementBob(FName BobName){
 	if (BobStates.Contains(BobName)){
 		CurrentMovementBob = BobStates[BobName];
 	}else{
@@ -449,14 +453,14 @@ void UCPP_WeaponAnimComponent::SetMovementBob(FName BobName){
 	}
 }
 
-void UCPP_WeaponAnimComponent::SetSway(FName SwayName){
+void UCPP_WeaponAnimComponent_OLD::SetSway(FName SwayName){
 	if (SwayStates.Contains(SwayName)){
 		CurrentSwayStruct = SwayStates[SwayName];
 	}else{
 		UE_LOG(LogTemp, Error, TEXT("SwayName %s not found"), *SwayName.ToString());
 	}
 }
-bool UCPP_WeaponAnimComponent::StartAnimate(){
+bool UCPP_WeaponAnimComponent_OLD::StartAnimate(){
 	if (WeaponRoot){
 		WeaponRoot->AttachToComponent(CameraRoot, FAttachmentTransformRules::KeepRelativeTransform);
 	}else{
@@ -535,7 +539,7 @@ bool UCPP_WeaponAnimComponent::StartAnimate(){
 	OnStartAnimate.Broadcast();
 	return true;
 }
-void UCPP_WeaponAnimComponent::StopAnimate(){
+void UCPP_WeaponAnimComponent_OLD::StopAnimate(){
 	PlayingADSAnimation = false;
 	IsAiming = false;
 	ToADS = false;
