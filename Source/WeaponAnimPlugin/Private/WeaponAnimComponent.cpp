@@ -3,7 +3,10 @@
 
 #include "WeaponAnimComponent.h"
 
+#include "Animators/WeaponAnimationPose.h"
 #include "Config/WeaponAnimDefinition.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimComponent, Log, All);
 
 
 // Sets default values for this component's properties
@@ -21,9 +24,11 @@ UWeaponAnimComponent::UWeaponAnimComponent()
 void UWeaponAnimComponent::BeginPlay()
 {
 	Super::BeginPlay();
-
-	// ...
-	
+	if (Poses.Num() > 0 && Poses[0] != nullptr)
+	{
+		ActivePose = Poses[0];
+		TargetPose = Poses[0];
+	}
 }
 
 
@@ -32,30 +37,74 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
                                              FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-
+	EvalSpec.DeltaTime = DeltaTime;
+	EvalSpec.Time = GetWorld()->GetTimeSeconds();
+	EvalSpec.AnimComponent = this;
+	FTransform CurrentPoseTransform;
+	if (ActivePose)
+	{
+		CurrentPoseTransform = ActivePose->Evaluate(EvalSpec);
+	}
+	FTransform TargetPoseTransform;
+	if (TargetPose)
+	{
+		TargetPoseTransform = TargetPose->Evaluate(EvalSpec);
+	}
+	// pose transition
+	if (bIsTransitioning)
+	{
+		TransitPose(DeltaTime);
+	}
+	else
+	{
+		PoseTransitionAlpha = 1.f;
+	}
+	OutputTransform = CurrentPoseTransform;
+	OutputTransform.BlendWith(TargetPoseTransform, PoseTransitionAlpha);
 	// ...
+}
+
+void UWeaponAnimComponent::TransitPose(float DeltaTime)
+{
+	PoseTransitionAlpha += PoseTransitionRate * DeltaTime;
+	if (PoseTransitionAlpha >= 1.f)
+	{
+		PoseTransitionAlpha = 1.f;
+		bIsTransitioning = false;
+	}
 }
 
 void UWeaponAnimComponent::LoadAnimDefinition()
 {
-	ActivePoses.Empty();
-	ActivePoses.Reserve(AnimDefinition->Poses.Num());
+	//TODO: load definition from DA
+}
 
-	for (const TObjectPtr<UWeaponAnimationPose>& SourcePose : AnimDefinition->Poses)
+void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
+{
+	PoseTransitionRate = 1.f / FMath::Max(0.001f, TransitionTime);
+	bIsTransitioning = true;
+	for (const TObjectPtr<UWeaponAnimationPose>& Pose : Poses)
 	{
-		if (SourcePose)
+		if (Pose && Pose->PoseName == PoseName)
 		{
-			// 关键：Outer 传入 this（组件自身）
-			UWeaponAnimationPose* CopiedPose = DuplicateObject<UWeaponAnimationPose>(
-				SourcePose, 
-				this
-			);
-        
-			if (CopiedPose)
-			{
-				ActivePoses.Add(CopiedPose);
-			}
+			TargetPose = Pose;
 		}
 	}
 }
 
+FVector UWeaponAnimComponent::GetAnchorPosition(FName AnchorName) const
+{
+	if (Anchors.Contains(AnchorName))
+	{
+		return Anchors[AnchorName];
+	}
+	return FVector::ZeroVector;
+}
+
+void UWeaponAnimComponent::SetAnchorPosition(FName AnchorName, FVector Position)
+{
+	if (Anchors.Contains(AnchorName))
+	{
+		Anchors[AnchorName] = Position;
+	}
+}

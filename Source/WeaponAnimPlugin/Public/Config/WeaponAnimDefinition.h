@@ -6,7 +6,7 @@
 #include "Engine/DataAsset.h"
 #include "WeaponAnimDefinition.generated.h"
 
-class UWeaponAnimatorBase;
+class UWeaponAnimationPose;
 /**
  * 
  */

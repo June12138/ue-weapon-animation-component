@@ -4,13 +4,21 @@
 
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
+#include "Animators/WeaponAnimEvalSpec.h"
 #include "WeaponAnimatorBase.generated.h"
 
 /**
  * 
  */
-UCLASS()
+UCLASS(EditInlineNew, DefaultToInstanced, Blueprintable)
 class WEAPONANIMPLUGIN_API UWeaponAnimatorBase : public UObject
 {
 	GENERATED_BODY()
+public:
+	UFUNCTION(BlueprintCallable)
+	virtual FTransform Evaluate(FWeaponAnimEvalSpec Spec);
+	UPROPERTY(BlueprintReadOnly, EditDefaultsOnly)
+	FName AnchorName;
+protected:
+	FTransform Output;
 };
