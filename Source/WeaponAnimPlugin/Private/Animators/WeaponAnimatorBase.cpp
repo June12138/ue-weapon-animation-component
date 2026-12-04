@@ -5,15 +5,22 @@
 #include "WeaponAnimComponent.h"
 #include "Animators/WeaponAnimEvalSpec.h"
 
-FTransform UWeaponAnimatorBase::Evaluate(FWeaponAnimEvalSpec Spec)
+FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
-	// rotate Output around Anchor by Output transform rotation
-	FVector AnchorPosition = FVector::ZeroVector;
-	if (Spec.AnimComponent)
+	// Pivot correction for rotating about an anchor: L' = L + (I - Q) * P
+	//  - P == 0 (no anchor, or anchor at origin) contributes nothing, leaving a pure translation
+	//  - only the anchor term is added; the animator's own offset is not rotated by its own rotation,
+	//    so a base animator keeps its configured position instead of orbiting the origin
+	const FQuat Rotation = Output.GetRotation();
+	const FVector Pivot = Spec.AnimComponent ? Spec.AnimComponent->GetAnchorPosition(AnchorName) : FVector::ZeroVector;
+
+	if (!Rotation.IsIdentity() && !Pivot.IsNearlyZero())
 	{
-		AnchorPosition = Spec.AnimComponent->GetAnchorPosition(AnchorName);
+		Output.SetLocation(Output.GetLocation() + Pivot - Rotation.RotateVector(Pivot));
 	}
-	FVector DeltaPosition = Output.GetLocation() - AnchorPosition;
-	Output.SetLocation(Output.Rotator().RotateVector(DeltaPosition) + AnchorPosition);
+
+	// This system is rigid-only, so force scale to 1 and keep upstream transform multiplication clean
+	Output.SetScale3D(FVector::OneVector);
+
 	return Output;
 }

@@ -6,15 +6,17 @@
 #include "Animators/WeaponAnimatorBase.h"
 #include "Animators/WeaponAnimEvalSpec.h"
 
-FTransform UWeaponAnimationPose::Evaluate(FWeaponAnimEvalSpec Spec)
+FTransform UWeaponAnimationPose::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
-	FTransform Output;
+	FTransform Output = FTransform::Identity;
+
 	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : Animators)
 	{
-		if (Animator)
+		if (!Animator)
 		{
-			Output = Output * Animator->Evaluate(Spec);
+			continue;
 		}
+		Output = Animator->Evaluate(Spec) * Output;
 	}
 	return Output;
 }

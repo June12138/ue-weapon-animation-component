@@ -8,8 +8,14 @@
 #include "WeaponAnimationPose.generated.h"
 
 class UWeaponAnimatorBase;
+
 /**
- * 
+ * A pose: a chained composition of animators.
+ *
+ * Composition rule: elements earlier in the array are the outer (parent) transforms,
+ * so index 0 acts as the base of the pose.
+ * The location/rotation math itself lives in each animator (see UWeaponAnimatorBase::Evaluate);
+ * the pose only chains their outputs together in array order.
  */
 UCLASS(EditInlineNew, DefaultToInstanced, Blueprintable)
 class WEAPONANIMPLUGIN_API UWeaponAnimationPose : public UObject
@@ -18,9 +24,11 @@ class WEAPONANIMPLUGIN_API UWeaponAnimationPose : public UObject
 public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
 	FName PoseName;
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animators")
+
+	/** Chained composition: earlier elements are outer transforms; element 0 is the base */
+	UPROPERTY(EditAnywhere, Instanced, BlueprintReadOnly, Category = "Animators")
 	TArray<TObjectPtr<UWeaponAnimatorBase>> Animators;
-	
+
 	UFUNCTION(BlueprintCallable)
-	FTransform Evaluate(FWeaponAnimEvalSpec Spec);
+	FTransform Evaluate(const FWeaponAnimEvalSpec& Spec);
 };

@@ -26,7 +26,7 @@ public:
 	// Called every frame
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType,
 	                           FActorComponentTickFunction* ThisTickFunction) override;
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	UPROPERTY(EditAnywhere, Instanced, BlueprintReadOnly)
 	TArray<TObjectPtr<UWeaponAnimationPose>> Poses;
 private:
 	// pose transition
@@ -34,13 +34,19 @@ private:
 	TObjectPtr<UWeaponAnimationPose> ActivePose;
 	UPROPERTY(Transient)
 	TObjectPtr<UWeaponAnimationPose> TargetPose;
+	/** 0 = fully ActivePose, 1 = fully TargetPose */
 	float PoseTransitionAlpha = 1.f;
 	bool bIsTransitioning = false;
 	float PoseTransitionRate = 1.f;
 	void TransitPose(float DeltaTime);
+	static FTransform BlendTransforms(const FTransform& From, const FTransform& To, float Alpha);
 public:
 	UFUNCTION(BlueprintCallable)
 	void LoadAnimDefinition();
+	/**
+	 * Switch to the target pose
+	 * @param TransitionTime blend duration; <= 0 switches instantly
+	 */
 	UFUNCTION(BlueprintCallable)
 	void SetTargetPose(FName PoseName, float TransitionTime = 1.f);
 private:

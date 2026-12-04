@@ -3,9 +3,9 @@
 
 #include "Animators/WeaponAnimator_FixedDelta.h"
 
-FTransform UWeaponAnimator_FixedDelta::Evaluate(FWeaponAnimEvalSpec Spec)
+FTransform UWeaponAnimator_FixedDelta::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
-	Output = FTransform::Identity;
-	Output *= Delta;
+	Output = Delta;
+	Output.SetScale3D(FVector::OneVector);
 	return Super::Evaluate(Spec);
 }

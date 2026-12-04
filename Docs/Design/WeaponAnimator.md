@@ -105,65 +105,67 @@ Component.Tick
 
 | 数据类型 | 变量 | 说明 |
 | --- | --- | --- |
-| UWeaponAnimatorBase 数组 | Animators | 唯一的数据成员：一组 Animator，其中**有且仅有一个根 Animator** |
+| UWeaponAnimatorBase 数组 | Animators | 唯一的数据成员：一组 Animator，第 0 个即基座 |
 
-> 原本的 `Base` / `BaseRotation` / `Pivot` 字段已全部移除：基准位姿由根 Animator 提供，旋转原点由各 Animator 自带。
+> 原本的 `Base` / `BaseRotation` / `Pivot` 字段已全部移除：基准位姿由首位 Animator（`UWeaponAnimator_FixedDelta`）提供，旋转中心由各 Animator 用命名锚点引用。
 
 ## 职责边界（关键）
 
 | 归属 | 负责内容 |
 | --- | --- |
 | `UWeaponAnimatorBase` | **全部位移/旋转合成公式**：自身 `LocationOffset` / `RotationOffset` / `AnchorName` 如何合成成一份对外贡献（含绕预设锚点旋转带来的位移） |
-| `UWeaponAnimationPose` | 只做机械聚合：效果层 `Σ 位移` / `Π 旋转`，再把根变换作用到效果层 |
+| `UWeaponAnimationPose` | 只做**链式串接**：按数组顺序 `Output = Animator->Evaluate() * Output`，不做 `Σ` / `Π` 加法 |
 
 - Pose **不读锚点、不读 Base**——这些概念不存在于 Pose 层。
 - 因此新增一种“合成方式”只需要动 Animator，不需要改 Pose。
 
-## 根定位与校验
+## 基座约定
 
-| 项 | 约定 |
+- **没有专门的根字段/根标记**：链式合成里「数组第 0 个元素 = 最外层父变换」就是基座，放一个 `UWeaponAnimator_FixedDelta` 即可。
+- 唯一的自检：组件 `BeginPlay` 检查每个 Pose 的 `Animators` 非空（空 Pose 打 Warning），不做根的识别/唯一性校验。
+
+## 求值规则（链式合成）
+
+Pose 不做加法，而是按数组顺序**链式相乘**（`UWeaponAnimationPose::Evaluate`）：
+
+```cpp
+FTransform Output = FTransform::Identity;
+for (const UWeaponAnimatorBase* Animator : Animators)   // 数组靠前 = 更外层（父级）
+{
+    if (Animator) { Output = Animator->Evaluate(Spec) * Output; }
+}
+return Output;
+```
+
+`FTransform::Multiply` 的语义是 `A * B` 里 **A 为子、B 为父**（`T(A×B) = Q(B)·T(A) + T(B)`），所以：
+
+| 数组 | 实际嵌套 |
 | --- | --- |
-| 识别方式 | `Animator->IsRoot()`；`UWeaponAnimatorRoot` 返回 true |
-| 缓存 | Pose 持有一个 `UPROPERTY` 的根引用（`GetRootAnimator()` 访问），避免每帧遍历查找 |
-| 校验时机 | DA 加载 / 深拷贝后统一校验 |
-| 缺失 | 视为 `L_root = 0 / Q_root = I`，并抛 Warning |
-| 多个 | 取数组中第一个根，其余忽略并抛 Warning |
+| `[Root, Sway, Bob]` | `Bob` 最内层，`Sway` 包着它，`Root` 最外层（最终父变换） |
 
-## 求值规则（聚合）
-
-对每个非根 Animator，其贡献由自身 `Evaluate` 合成好并写出：
+- 根在第 0 位 ⇒ 它就是父变换，根旋转会带动所有效果层的位移（期望行为，与旧组件 `BaseLocation + TotalOffset` 一致）。
+- **顺序有意义**：靠前的 Animator 旋转会带动靠后的位移（二阶量级，小角度下近似可交换）。大幅旋转（如 ADS / Sprint 基准）应放在根上；效果之间不要随意拖拽顺序。
+- 每个 Animator 的锚点矫正（见下节）只作用于它自己的 `LocationOffset`，不重复乘算旋转。
 
 ```
 // —— 在 Animator 内部完成（见 UWeaponAnimatorBase）——
-Q_i = RotationOffset.Quaternion()
+Q_i = Output.GetRotation()                                        // 子类写入的旋转
 A_i = 组件.GetAnchorPosition(AnchorName_i)                       // 预设锚点（根空间），缺失视为 0
-L_i = A_i + Q_i.RotateVector(LocationOffset_i - A_i)             // 以 A_i 为旋转中心的轨道式旋转
+L_i = Output.GetLocation() + A_i - Q_i.RotateVector(A_i)          // 绕锚点旋转的平移补偿
 ```
 
-Pose 只做聚合，其中根 Animator（`IsRoot() == true`）作为父变换：
-
-```
-L_eff = Σ L_i                                    // 效果层位移，顺序无关
-Q_eff = Q_1 ⊗ Q_2 ⊗ … ⊗ Q_n                      // 效果层旋转，数组序连乘（小角度下近似可交换）
-
-FinalRotation = Q_root ⊗ Q_eff
-FinalLocation = L_root + Q_root.RotateVector(L_eff - A_root) + A_root    // 效果层整体绕根锚点旋转
-```
-
-含义：**效果层先在根空间里累加，然后整体绕根锚点 `A_root` 旋转，最后叠加根的位移。**
-
-根不参与效果层的 `Σ` / `Π`。由于效果层是加法模型，Animator 在数组中的顺序不影响结果（根除外）。
+Pose 不读 `Anchors`、也不区分根：所有公式在 Animator 内完成。
 
 ## 边界情况
 
 | 情况 | 结果 |
 | --- | --- |
-| 效果层无旋转（所有 `Q_i == I`） | `L_i = LocationOffset_i`，`FinalLocation = L_root + Σ LocationOffset_i`，退化为纯位移叠加 |
-| 未配 `AnchorName` 或表中未命中（`A_i == 0`） | `L_i = Q_i.RotateVector(LocationOffset_i)`，该项退化为绕原点旋转，另外抛 Warning |
+| 只剩基座（无效果） | 输出 = 第 0 个 Animator 的 `Evaluate()` 结果 |
+| 数组中有 null 元素 | 跳过，不影响其它元素 |
+| 未配 `AnchorName` 或表中未命中（`A_i == 0`） | `L_i = Output.GetLocation()`，退化为纯位移（建议抛 Warning） |
 | 纯旋转（`LocationOffset == 0`、`A_i != 0`） | `L_i = A_i - Q_i.RotateVector(A_i)`，武器绕该点转动、枪身被带开 |
-| 根锚点 `A_root == 0` | `FinalLocation = L_root + Q_root.RotateVector(L_eff)`（整体绕原点旋转） |
-| 无根 Animator | 视为 `L_root = 0, Q_root = I` 并抛 Warning |
-| 多个根 Animator | 取数组中第一个根，其余忽略并抛 Warning |
+| 第 0 个元素不是基座 | 它就成了最外层父变换，武器位置会漂；这类错误不做校验，靠基座放在首位这条约定 |
+| 空 Pose | 输出单位变换（`FTransform::Identity`） |
 
 > 锚点（`AnchorName` 解析出的 `A_i`）与 `LocationOffset` 统一为**根（武器）局部空间**，不是世界空间，也不是“上一个 Animator 之后”的空间。
 
@@ -187,19 +189,27 @@ FinalLocation = L_root + Q_root.RotateVector(L_eff - A_root) + A_root    // 效�
 ## 合成公式（本类负责，Pose 不再重复实现）
 
 ```
-const FQuat Q = RotationOffset.Quaternion();
-const FVector A = Spec.AnimComponent->GetAnchorPosition(AnchorName);  // 预设锚点（根空间），未配置视为 0
+// 子类写入未矫正的局部变换（以 _FixedDelta 为例）
+Output = Delta;                                        // 只用 Location / Rotation
+Output.SetScale3D(FVector::OneVector);
 
-Output.SetRotation(Q);
-Output.SetLocation(A + Q.RotateVector(LocationOffset - A));           // 以 A 为旋转中心
+// —— 基类 Evaluate 收尾：绕锚点旋转的平移补偿 ——
+const FQuat Q = Output.GetRotation();
+const FVector A = Spec.AnimComponent->GetAnchorPosition(AnchorName);  // 未配置视为 0
+if (!Q.IsIdentity() && !A.IsNearlyZero())
+{
+    Output.SetLocation(Output.GetLocation() + A - Q.RotateVector(A));
+}
 ```
 
-> 等价形式：`L' = LocationOffset + (A − Q·A)`。**不要**写成 `LocationOffset + (Q·A − A)`——符号反了会导致“锚点固定不住、枪身朝反方向甩”（旧版本文档即为此错）。
+> **公式定义（唯一）**：`L' = L + (A − Q·A)`。注意两件事：① 符号写成 `L + (Q·A − A)` 会让锚点固定不住、枪身朝反方向甩；② 不要把 `L` 也乘上 `Q`（写成轨道式 `A + Q·(L − A)`）。
 
 要点：
 
-- **轨道式**语义：把“当前位于 `LocationOffset` 的物体”整体绕 `A` 旋转 `Q`。验算：`A = (100,0,0)`、`Q = yaw 90°`、`LocationOffset = 0` ⇒ `L' = (100,−100,0)`，旋转后锚点仍在 `(100,0,0)` ✓。
-- **纯旋转（`LocationOffset == 0`）也会产生位移**：`L' = A − Q·A`，这是期望行为——Recoil 绕肩旋转会自然带动枪身位置。
+- **`LocationOffset` 是根空间的平移量，不是点位**：它不被自身旋转带动。`A == 0` 时 `L' == L`，与旧组件 `BaseLocation + TotalOffset` 一致，旧 Base 数值可直接迁移。
+- **为什么不取轨道式**：基座的 `_FixedDelta` 通常同时带位移和旋转（如 SprintBase `(25,-1,-13)` + `(-19,-35,-24)`）。轨道式会把基座位置本身再转一圈，武器直接飞掉。
+- **需要“某点绕锚点公转”时**：`Output` 完全由子类写，只要写成 `Q·P`（P 为要公转的点），基类补偿后得到 `Q·P + (A − Q·A)`，正好就是 P 绕 A 旋转的结果。公式不变，表达力不丢。
+- **纯旋转（`L == 0`）也会产生位移**：`L' = A − Q·A`，这是期望行为——Recoil 绕肩旋转会自然带动枪身位置。验算：`A = (100,0,0)`、`Q = yaw 90°` ⇒ `L' = (100,−100,0)`，旋转后锚点仍在 `(100,0,0)` ✓。
 - 每个效果可引用不同锚点，因此「后坐绕肩、Sway 绕握把、ADS 绕瞄具」可以同时成立——这是单一 Pose 级旋转中心做不到的。
 - 锚点在根空间 ⇒ 效果层会随根旋转一起转（方向正确），但不会随其它效果的旋转叠加而转动。
 - 矫正发生在基类 `Evaluate` 内：子类 override 写完 `Output` 后**必须**在末尾调用 `Super::Evaluate(Spec)`，漏调时该 Animator 会静默失去锚点矫正。
@@ -209,16 +219,14 @@ Output.SetLocation(A + Q.RotateVector(LocationOffset - A));           // 以 A �
 | 方法 | 说明 |
 | --- | --- |
 | `Evaluate(Context)` | 每帧入口。子类重写写出未矫正的 `Output`，末尾调用 `Super::Evaluate(Spec)`，由基类完成锚点矫正并返回最终 `FTransform` |
-| `IsRoot()` | 是否为根 Animator，基类返回 false，`UWeaponAnimatorRoot` 返回 true |
-| `FinalizeOutput()` | 计划中的非虚工具函数：按上面的合成公式由 `LocationOffset` / `RotationOffset` / 锚点生成输出。当前实现把该步骤内联在基类 `Evaluate` 中，尚未拆出（待实现） |
+| `FinalizeOutput()` | 计划中的非虚工具函数：按上面的合成公式由配置生成输出。当前实现内联在基类 `Evaluate` 中，尚未拆出（待实现） |
 | `OnFire()` 等事件钩子 | 全局事件广播入口，基类空实现，子类按需 override |
 
-## 根 Animator：UWeaponAnimatorRoot
+## 基座 Animator：UWeaponAnimator_FixedDelta
 
-- `UWeaponAnimatorBase` 的子类，`IsRoot()` 返回 true。
-- 用同样的 `LocationOffset` / `RotationOffset` / `AnchorName` 表达 Pose 的**基准位姿**，替代原来的 `Base` / `BaseRotation` / `Pivot`。
-- 由 Pose 在加载/校验时定位（恰好一个），作为父变换参与输出，不参与效果层的 `Σ` / `Π`。
-- 静态场景下 `Evaluate` 只需写出基准位姿并 `Super::Evaluate`（锚点矫正），无状态。
+- 用 `Delta`（`FTransform`，只用 Location / Rotation）表达 Pose 的**基准位姿**，替代原来的 `Base` / `BaseRotation`。
+- 放在 `Animators` **数组首位**即成为基座：链式合成里首位 = 最外层父变换；没有额外的根标记字段。
+- 静态场景下 `Evaluate` 只写 `Output = Delta` 再交给基类做锚点矫正，无状态。
 
 ## 类型
 
@@ -253,8 +261,10 @@ Output.SetLocation(A + Q.RotateVector(LocationOffset - A));           // 以 A �
 | --- | --- |
 | 旋转合成：FRotator 加法 vs FQuat 合成 | 已定：Animator 内部统一 FQuat 连乘，对外配置仍是 FRotator |
 | 锚点归属 | 已定：锚点是**组件级**命名表 `Anchors`（根局部空间），Animator 用 `FName AnchorName` 引用；Pose 无 Pivot / Base / BaseRotation |
-| 位移与旋转的合成位置 | 已定：绕锚点矫正在 Animator 的 `Evaluate`（基类收尾，子类调 `Super`），Pose 只做 `Σ` / `Π` + 根变换 |
+| 位移与旋转的合成位置 | 已定：绕锚点矫正在 Animator 的 `Evaluate`（基类收尾，子类调 `Super`），Pose 只做**链式相乘**（无 `Σ` / `Π`） |
+| 链式顺序依赖 | 已定：数组靠前 = 更外层（父级）。靠前的 Animator 旋转会带动靠后的位移（二阶量）；大幅旋转放到基座上 |
 | 位移随旋转转动 | 已定：效果层随**根旋转**转动；根位移本身不被旋转，因此旧组件的 Base 数值可直接迁移，无需重调 |
 | 瞄具对齐（旧 ADSCorrection） | 锚点只覆盖“旋转导致瞄具偏移”的部分；瞄具落点的平移补偿需要独立的 ADSAlignAnimator（待补） |
-| 根 Animator 唯一性 | 需在校验阶段实现：恰好一个，缺失降级为单位变换并 Warning |
+| 基座识别 | 已定：不加根字段/标记，数组第 0 个即基座；`BeginPlay` 只检查 Pose 非空 |
+| 同一 Pose 每帧重复求值 | 已修：组件对 `ActivePose == TargetPose` 只求值一次（否则 Bob/Sway 会跑 2 倍速） |
 | Animator 基类具体事件钩子清单 | 随 Fire / Jump 等需求逐步添加 |
