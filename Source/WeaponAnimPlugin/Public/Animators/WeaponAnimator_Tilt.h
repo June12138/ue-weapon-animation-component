@@ -1,0 +1,52 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "WeaponAnimatorBase.h"
+#include "WeaponAnimator_Tilt.generated.h"
+
+/**
+ * Weapon tilt: leans the weapon to one side and rolls it. The direction is gameplay state
+ * pushed in through OnTiltChanged (no toggling logic hidden in the animator).
+ *
+ * The legacy version applied the roll to CameraRoot, i.e. camera space. This animator only
+ * produces the weapon transform; a camera consumer can read GetCurrentTiltRoll() and apply
+ * the roll itself until a dedicated camera channel exists.
+ */
+UCLASS()
+class WEAPONANIMPLUGIN_API UWeaponAnimator_Tilt : public UWeaponAnimatorBase
+{
+	GENERATED_BODY()
+public:
+	virtual void OnTiltChanged(int32 Direction) override;
+	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+
+	/** -1 = left, 0 = none, 1 = right */
+	UFUNCTION(BlueprintCallable, Category = "Tilt")
+	void SetTiltDirection(int32 Direction);
+
+	UFUNCTION(BlueprintPure, Category = "Tilt")
+	int32 GetTiltDirection() const { return TiltDirection; }
+
+	UFUNCTION(BlueprintPure, Category = "Tilt")
+	float GetCurrentTiltRoll() const { return CurrentTiltRoll; }
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
+	float TiltInterpolationRate = 5.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
+	FVector TiltOffsetLeft = FVector(0.f, -20.f, 0.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
+	FVector TiltOffsetRight = FVector(0.f, 20.f, 0.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
+	float TiltRoll = 15.f;
+
+protected:
+	/** -1 = left, 1 = right, 0 = none (gameplay state, not a config switch) */
+	int32 TiltDirection = 0;
+	FVector CurrentTiltOffset = FVector::ZeroVector;
+	float CurrentTiltRoll = 0.f;
+};

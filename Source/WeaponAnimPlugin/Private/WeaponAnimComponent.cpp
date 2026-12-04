@@ -4,15 +4,46 @@
 #include "WeaponAnimComponent.h"
 
 #include "Animators/WeaponAnimationPose.h"
-#include "Config/WeaponAnimDefinition.h"
+#include "Animators/WeaponAnimatorBase.h"
+#include "GameFramework/Character.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimComponent, Log, All);
+
+namespace
+{
+	/** Visits every animator of every pose (null entries skipped) */
+	template <typename FuncType>
+	void ForEachAnimator(const TArray<TObjectPtr<UWeaponAnimationPose>>& Poses, FuncType&& Func)
+	{
+		for (const TObjectPtr<UWeaponAnimationPose>& Pose : Poses)
+		{
+			if (!Pose)
+			{
+				continue;
+			}
+			for (const TObjectPtr<UWeaponAnimatorBase>& Animator : Pose->Animators)
+			{
+				if (Animator)
+				{
+					Func(*Animator);
+				}
+			}
+		}
+	}
+}
 
 
 // Sets default values for this component's properties
 UWeaponAnimComponent::UWeaponAnimComponent()
 {
+	// Set this component to be initialized when the game starts, and to be ticked every frame.  You can turn these features
+	// off to improve performance if you don't need them.
 	PrimaryComponentTick.bCanEverTick = true;
+
+	// ...
 }
 
 
@@ -72,6 +103,39 @@ void UWeaponAnimComponent::BeginPlay()
 }
 
 
+void UWeaponAnimComponent::CollectInput()
+{
+	APawn* OwnerPawn = Cast<APawn>(GetOwner());
+	if (!OwnerPawn && GetOwner())
+	{
+		OwnerPawn = Cast<APawn>(GetOwner()->GetInstigator());
+	}
+
+	if (const APlayerController* PlayerController = OwnerPawn ? Cast<APlayerController>(OwnerPawn->GetController()) : nullptr)
+	{
+		const FRotator ControlRotation = PlayerController->GetControlRotation();
+		EvalSpec.ControlRotation = ControlRotation;
+		EvalSpec.ControlRotationDelta = bHasLastControlRotation
+			? (ControlRotation - LastControlRotation).GetNormalized()
+			: FRotator::ZeroRotator;
+		LastControlRotation = ControlRotation;
+		bHasLastControlRotation = true;
+	}
+	else
+	{
+		EvalSpec.ControlRotationDelta = FRotator::ZeroRotator;
+	}
+
+	if (const ACharacter* OwnerCharacter = Cast<ACharacter>(GetOwner()))
+	{
+		if (const UCharacterMovementComponent* MovementComponent = OwnerCharacter->GetCharacterMovement())
+		{
+			EvalSpec.InputVector = MovementComponent->GetLastInputVector();
+		}
+	}
+}
+
+
 // Called every frame
 void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
                                              FActorComponentTickFunction* ThisTickFunction)
@@ -82,25 +146,31 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	EvalSpec.DeltaTime = DeltaTime;
 	EvalSpec.Time = World ? static_cast<float>(World->GetTimeSeconds()) : EvalSpec.Time + DeltaTime;
 	EvalSpec.AnimComponent = this;
-	
-	// evaluate target and active transforms
+
+	CollectInput();
+
+	// 1. Evaluate each pose once per frame: evaluating twice when Active == Target would advance
+	//    the animators' internal state at double speed
 	FTransform ActiveTransform = FTransform::Identity;
 	if (ActivePose)
 	{
 		ActiveTransform = ActivePose->Evaluate(EvalSpec);
 	}
+
 	FTransform TargetTransform = ActiveTransform;
 	if (TargetPose && TargetPose != ActivePose)
 	{
 		TargetTransform = TargetPose->Evaluate(EvalSpec);
 	}
-	// advance transition
+
+	// 2. Advance the transition
 	if (bIsTransitioning)
 	{
 		TransitPose(DeltaTime);
 	}
 
-	// blend target and active
+	// 3. Blend: the source is always the live output of ActivePose
+	// TODO: interrupting a transition restarts from the stale ActivePose (pending detailed design)
 	OutputTransform = BlendTransforms(ActiveTransform, TargetTransform, PoseTransitionAlpha);
 }
 
@@ -138,7 +208,7 @@ FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const F
 
 void UWeaponAnimComponent::LoadAnimDefinition()
 {
-	//TODO: load definition from DA
+	// TODO: copy the pose templates out of a UWeaponAnimDefinition asset (DuplicateObject) into Poses
 }
 
 void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
@@ -181,6 +251,32 @@ void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 
 	PoseTransitionRate = 1.f / TransitionTime;
 	bIsTransitioning = true;
+}
+
+void UWeaponAnimComponent::Fire()
+{
+	ForEachAnimator(Poses, [](UWeaponAnimatorBase& Animator) { Animator.OnFire(); });
+}
+
+void UWeaponAnimComponent::JumpStart()
+{
+	ForEachAnimator(Poses, [](UWeaponAnimatorBase& Animator) { Animator.OnJumpStart(); });
+}
+
+void UWeaponAnimComponent::JumpMidAir()
+{
+	ForEachAnimator(Poses, [](UWeaponAnimatorBase& Animator) { Animator.OnJumpMidAir(); });
+}
+
+void UWeaponAnimComponent::JumpEnd()
+{
+	ForEachAnimator(Poses, [](UWeaponAnimatorBase& Animator) { Animator.OnJumpEnd(); });
+}
+
+void UWeaponAnimComponent::SetTilt(int32 Direction)
+{
+	const int32 ClampedDirection = FMath::Clamp(Direction, -1, 1);
+	ForEachAnimator(Poses, [ClampedDirection](UWeaponAnimatorBase& Animator) { Animator.OnTiltChanged(ClampedDirection); });
 }
 
 FVector UWeaponAnimComponent::GetAnchorPosition(FName AnchorName) const

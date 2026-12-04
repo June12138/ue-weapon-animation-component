@@ -52,9 +52,29 @@ public:
 private:
 	// evaluation and output
 	FWeaponAnimEvalSpec EvalSpec;
+	void CollectInput();
 public:
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere)
 	FTransform OutputTransform;
+
+	// --- gameplay events, broadcast to every animator of every pose ---
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
+	void Fire();
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
+	void JumpStart();
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
+	void JumpMidAir();
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
+	void JumpEnd();
+	/** -1 = left tilt, 1 = right tilt, 0 = none */
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
+	void SetTilt(int32 Direction);
+
+private:
+	// input tracking
+	bool bHasLastControlRotation = false;
+	FRotator LastControlRotation = FRotator::ZeroRotator;
+public:
 	// anchors
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Anchor")
 	TMap<FName, FVector> Anchors;

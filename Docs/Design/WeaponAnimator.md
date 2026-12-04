@@ -36,7 +36,7 @@ Component.Tick
 | float | BlendTime | 切换时长 |
 | UCurveFloat | BlendCurve | 可选，Blend 曲线 |
 | float | ElapsedTime | 共享累计时间，所有持续型 Animator 使用 |
-| FWeaponAnimContext | Context | 每帧组装，下发给 Pose |
+| FWeaponAnimEvalSpec | Context | 每帧组装，下发给 Pose |
 | `TMap<FName, FVector>` | Anchors | 预设锚点表（根/武器局部空间），Animator 按名字引用 |
 
 ### 预设锚点（Anchor）
@@ -237,21 +237,20 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 
 ---
 
-# FWeaponAnimContext
+# FWeaponAnimEvalSpec
 
-每帧由组件组装，下发给所有 Pose / Animator 的共享上下文。
+每帧由组件组装，下发给所有 Pose / Animator 的共享上下文。刻意保持很小：
 
 | 字段 | 说明 |
 | --- | --- |
+| Time | 共享累计时间（秒），持续型效果（Bob）用它保证相位同步 |
 | DeltaTime | 帧间隔 |
-| ElapsedTime | 共享累计时间 |
 | ControlRotation | 当前控制器朝向（绝对） |
 | ControlRotationDelta | 朝向每帧差值（供 Sway 使用，组件计算好再传入） |
-| InputVector | 移动意图方向（来自 CMC 的输入向量） |
-| Velocity | 实际速度（用于 MoveSize / 幅度计算） |
-| bIsAiming | 是否处于瞄准状态（供需要区分姿态的 Animator 使用） |
+| InputVector | 移动意图方向（来自 CMC 的 `GetLastInputVector()`，幅度 ≤ 1） |
+| AnimComponent | 求值所属组件，仅用于解析锚点 |
 
-> 引用类字段（Pawn / CMC 等）使用弱引用或组件缓存后按需提供，避免强持有。
+不放状态类信息：站姿 / 开镜 / 型号预设属于 Pose；速度比、混合权重等派生量由需要它的 Animator 自己算。
 
 ---
 

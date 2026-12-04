@@ -35,11 +35,39 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
 
 ---
 
+## Animator inventory
+
+One file pair per effect under `Public/Animators` + `Private/Animators`, named `WeaponAnimator_<Effect>`:
+
+| Animator | Driven by |
+| --- | --- |
+| `FixedDelta` | static transform; first in the array = base |
+| `Recoil` | `OnFire` event + `RecoilCurve` |
+| `Bob` | every frame: `Spec.Time` + `Spec.InputVector`; `IdleProfile`/`MoveProfile` blended with the smoothed input magnitude as alpha |
+| `Sway` | `Spec.ControlRotationDelta` |
+| `MovementOffset` | `Spec.InputVector` |
+| `Jump` | `OnJumpStart` / `OnJumpMidAir` / `OnJumpEnd` |
+| `Tilt` | `OnTiltChanged` / `SetTilt` |
+
+Config structs live in the header of the animator that uses them (no separate `*Struct.h` / `*Struct.cpp` pairs, no extra translation units). Only add a struct file when it is genuinely shared by several animators.
+
+Each animator owns exactly one config (+ its own runtime state). Never reintroduce `TMap<FName, Config>` + `SetXxx(Name)` runtime switching: stance/ADS variants are **separate poses**, and continuous variation (idle vs moving, amplitude) is **interpolated from the input inside the animator**.
+
+`FWeaponAnimEvalSpec` stays minimal: `Time`, `DeltaTime`, `ControlRotation`, `ControlRotationDelta`, `InputVector`, `AnimComponent`. Do not add state-like fields (aiming flags, stance, speed) — that is pose data, or something the animator derives itself.
+
+Event entry points live on `UWeaponAnimComponent` (`Fire`, `JumpStart`, `JumpMidAir`, `JumpEnd`, `SetTilt`) and are broadcast through the base-class event hooks. Pose switching is not an event: it is `SetTargetPose`. New effects should follow the same pattern: write `Output` in `Evaluate`, call `Super::Evaluate(Spec)` last, and add an event hook on the base class if the effect needs one.
+
 ## Deferred / known gaps
 
 - Interrupting a pose transition restarts from `ActivePose` and pops (`TODO` in `SetTargetPose` / `TickComponent`); detailed design pending.
 - `FWeaponAnimEvalSpec` carries `AnimComponent` so animators can resolve anchors — a layering inversion. Plan: cache resolved anchors on load.
 - `LoadAnimDefinition` is empty: DA template + `DuplicateObject` deep copy + `Instanced` verify still to implement.
+- **Only `ActivePose` / `TargetPose` are evaluated per frame.** Poses that are not active keep frozen animator state (recoil/bob phase), so switching to them pops. "Evaluate every pose" is not implemented yet.
+- Animators hold their own runtime state (base `Output` + per-effect fields), so **a pose must be evaluated at most once per frame**; the component dedupes `ActivePose == TargetPose`.
+- Recoil camera shake / force feedback have no channel (animators only produce transforms). Tilt's camera roll is exposed via `GetCurrentTiltRoll()` instead.
+- ADS is pose switching only; there is no ADS state in the eval spec and no `ADSCorrection` equivalent yet.
+- `UWeaponAnimator_Bob` currently interpolates the profile frequency as well. The phase is `Time * Frequency`, so this makes the waveform shift/pop; the blending scheme is still being decided.
+- `ADSCorrection` (sight position compensation) is not implemented: it needs the composed pose output, so it must run after pose evaluation + blending, not as an animator.
 - Anchors only cover rotation. The old `ADSCorrection` (sight position compensation) needs a dedicated `ADSAlignAnimator`.
 
 ---

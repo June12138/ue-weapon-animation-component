@@ -5,6 +5,20 @@
 #include "WeaponAnimComponent.h"
 #include "Animators/WeaponAnimEvalSpec.h"
 
+float UWeaponAnimatorBase::ComputeInterpAlpha(float DeltaTime, float Rate)
+{
+	const float Alpha = FMath::Clamp(DeltaTime * Rate, 0.f, 1.f);
+	return 1.f - FMath::Square(1.f - Alpha);
+}
+
+FVector UWeaponAnimatorBase::JitterVector(const FVector& Value, const FVector& Jitter)
+{
+	return FVector(
+		FMath::RandRange(Value.X - Jitter.X * 0.5f, Value.X + Jitter.X * 0.5f),
+		FMath::RandRange(Value.Y - Jitter.Y * 0.5f, Value.Y + Jitter.Y * 0.5f),
+		FMath::RandRange(Value.Z - Jitter.Z * 0.5f, Value.Z + Jitter.Z * 0.5f));
+}
+
 FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	// Pivot correction for rotating about an anchor: L' = L + (I - Q) * P

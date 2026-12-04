@@ -1,0 +1,33 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "WeaponAnimatorBase.h"
+#include "WeaponAnimator_MovementOffset.generated.h"
+
+/**
+ * Movement offset: leans the weapon against the movement intent and rolls it slightly with
+ * the lateral input. Purely input driven; whether it should fade out while aiming is a pose
+ * decision (the aiming pose simply uses a different / disabled instance).
+ */
+UCLASS()
+class WEAPONANIMPLUGIN_API UWeaponAnimator_MovementOffset : public UWeaponAnimatorBase
+{
+	GENERATED_BODY()
+public:
+	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MovementOffset")
+	FVector MovementOffsetMax = FVector(2.f, 2.f, 5.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MovementOffset")
+	float MovementRotationOffsetMax = 5.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MovementOffset")
+	float MovementOffsetInterpolationRate = 3.f;
+
+protected:
+	FVector CurrentMovementOffset = FVector::ZeroVector;
+	float CurrentMovementRotation = 0.f;
+};

@@ -6,9 +6,9 @@
 #include "Components/ActorComponent.h"
 #include "GameFramework/Actor.h"
 #include "Camera/CameraComponent.h"
-#include "WeaponBobStruct.h"
-#include "WeaponSwayStruct.h"
-#include "WeaponRecoilStruct.h"
+#include "Animators/WeaponAnimator_Bob.h"
+#include "Animators/WeaponAnimator_Sway.h"
+#include "Animators/WeaponAnimator_Recoil.h"
 #include "CPP_WeaponAnimComponent_OLD.generated.h"
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent), Blueprintable)

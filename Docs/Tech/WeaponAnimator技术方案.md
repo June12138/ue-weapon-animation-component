@@ -36,7 +36,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
   │              ├─ BobAnimator
   │              ├─ RecoilAnimator
   │              └─ ...
-  └─ FWeaponAnimContext     —— 每帧共享上下文（时间 / 输入 / 速度）
+  └─ FWeaponAnimEvalSpec    —— 每帧共享上下文（时间 / 朝向 / 输入）
 ```
 
 ### 2.2 设计原则
@@ -83,7 +83,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | BlendTime | `float` | 切换时长 |
 | BlendCurve | `TObjectPtr<UCurveFloat>` | 可选 Blend 曲线 |
 | ElapsedTime | `float` | 共享累计时间 |
-| Context | `FWeaponAnimContext` | 每帧组装 |
+| Context | `FWeaponAnimEvalSpec` | 每帧组装 |
 | Anchors | `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly) TMap<FName, FVector>` | 预设锚点表（根/武器局部空间），Animator 用 `AnchorName` 引用 |
 
 #### 求值流程
@@ -229,22 +229,21 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 | 持续型 | Sway、Bob、MovementOffset | 每帧 Evaluate，状态连续，永不重置 |
 | 事件型 | Recoil、Jump | 全局事件触发 |
 
-### 3.5 FWeaponAnimContext
+### 3.5 FWeaponAnimEvalSpec
+
+代码中的实际类型名是 `FWeaponAnimEvalSpec`（`Animators/WeaponAnimEvalSpec.h`）。刻意保持很小：
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
+| Time | `float` | 共享累计时间（秒），Bob 用它保证相位同步 |
 | DeltaTime | `float` | 帧间隔 |
-| ElapsedTime | `float` | 共享累计时间 |
 | ControlRotation | `FRotator` | 当前控制器朝向（绝对） |
 | ControlRotationDelta | `FRotator` | 朝向每帧差值，供 Sway 使用 |
-| InputVector | `FVector` | 移动意图方向（CMC 输入向量） |
-| Velocity | `FVector` | 实际速度，用于幅度计算 |
-| bIsAiming | `bool` | 是否瞄准 |
-| AnimComponent | `TObjectPtr<UWeaponAnimComponent>`（建议改弱引用） | 求值所属组件，用于 `GetAnchorPosition` 查询预设锚点；不得用它驱动场景组件 |
+| InputVector | `FVector` | CMC `GetLastInputVector()`，幅度 ≤ 1 |
+| AnimComponent | `TObjectPtr<UWeaponAnimComponent>` | 求值所属组件，仅用于解析锚点（后续改为加载期缓存） |
 
-> 代码中该结构当前名为 `FWeaponAnimEvalSpec`（`Animators/WeaponAnimEvalSpec.h`），已有 `Time` / `DeltaTime` / `AnimComponent`，其余字段待补。
-
-> 引用类字段（Pawn / CMC 等）使用弱引用或组件缓存后按需提供，避免强持有。
+> 不放状态类字段（开镜进度、站姿、速度）：这些要么属于 Pose，要么由 Animator 自己从输入派生。旧版的 `Velocity` / `ADSAlpha` / `bIsAiming` 已移除。
+> 引用类字段（Pawn / CMC 等）不放进 Context，由组件解析成上面这些值。
 
 ### 3.6 变换合成规则（唯一定义在 UWeaponAnimatorBase）
 
@@ -351,9 +350,40 @@ check(CopiedPose->Animators.Num() > 0);             // Pose 不能是空的
 | `Jump` | JumpAnimator | 事件型（状态机） |
 | `Tilt` | TiltAnimator 或独立 Pose | 视设计 |
 | `ADS` + `SetSight` + `ADSCorrection` | 瞄准 Pose + 各 Animator 的 `AnchorName` + ADSAlignAnimator | 锚点只覆盖“旋转导致瞄具偏移”；瞄具落点的平移补偿仍需独立 Animator（待补） |
-| `SetBase/SetRecoil/SetBob/SetSway` | Pose 切换 / Animator 配置 | 粒度变化 |
-| `InputVector/InputRotator` | FWeaponAnimContext | 组件统一收集 |
+| `SetBase/SetRecoil/SetBob/SetSway` | Pose 切换 / Animator 的 `SetRecoil` / `SetStaticBob` / `SetSway` | 粒度变化 |
+| `InputVector/InputRotator` | `FWeaponAnimEvalSpec`（`InputVector` / `ControlRotationDelta`） | 组件统一收集 |
 | `WeaponRoot/Sight/CameraRoot` | 移除 | 组件只输出 Transform |
+
+### 6.1 已移植的 Animator（第一版）
+
+文件命名：`Public/Animators/WeaponAnimator_<Effect>.h`。**一个 Animator = 一份配置 + 自己的运行时状态**，不保留旧版那种 `TMap<FName, 配置>` + `SetXxx(Name)` 的运行时切换——那属于旧架构（单组件、只能靠换名字切状态）。新架构下：
+
+- 姿态/开镜/站姿差异 ⇒ **不同的 Pose**（各 Pose 里放各自配置的 Animator 实例）；
+- 连续变化（走/停、输入幅度）⇒ **由输入在这个 Animator 内部连续插值**，不做硬切换。
+
+| Animator | 对应旧实现 | 驱动 | 备注 |
+| --- | --- | --- | --- |
+| `UWeaponAnimator_FixedDelta` | `BaseStates` | 静态 | 放数组首位即基座 |
+| `UWeaponAnimator_Recoil` | `UpdateRecoil` / `StartRecoilAnim` | `OnFire` 事件 + `RecoilCurve` | kick 曲线 + 渐进偏移 + 恢复；预设就是它自己的 `Recoil` 配置 |
+| `UWeaponAnimator_Bob` | `UpdateBob` | `Spec.Time` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已知问题**：频率也被插值，而相位是 `Time × Frequency`，插值会让波形瞬移（待定方案） |
+| `UWeaponAnimator_Sway` | `UpdateSway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp |
+| `UWeaponAnimator_MovementOffset` | `UpdateMovementOffset` | `Spec.InputVector` | 是否在开镜时淡出由 Pose 决定（换配置或去掉该 Animator），不再内建 ADS 判断 |
+| `UWeaponAnimator_Jump` | `UpdateJump` / `UpdateJumpState` | `OnJumpStart/MidAir/End` 事件 | 四态状态机 + 上/下不同插值速率（内部状态，不是配置切换） |
+| `UWeaponAnimator_Tilt` | `UpdateTilt` / `SetTilt` | `OnTiltChanged` / `SetTilt` | 方向由 gameplay 直接推入，Animator 内不再保留 toggle 逻辑；只输出武器变换，相机 roll 由 `GetCurrentTiltRoll()` 交给相机侧 |
+
+`FWeaponAnimEvalSpec` 刻意保持很小，只有 `Time` / `DeltaTime` / `ControlRotation` / `ControlRotationDelta` / `InputVector` / `AnimComponent`：状态类信息（站姿、开镜、型号预设）归 Pose，派生量（速度比、混合权重）由需要它的 Animator 自己算。
+
+第一版的已知差距：
+
+| 差距 | 原因 |
+| --- | --- |
+| 开镜（ADS）整体没有进入 Context | 开镜 = Pose 切换，由 `SetTargetPose` 负责；旧 `ADSBaseRotation` / `ADSCurve` / `ADSAlpha` 不再需要 |
+| 准星落点补偿（旧 `ADSCorrection`）未实现 | 需要 Pose **合成之后**的预测瞄具位置，无法做成普通 Animator，必须在组件 Blend 之后做一遍修正 |
+| 后坐的相机震动 / 力反馈未实现 | Animator 只能输出 Transform，副作用需要组件提供第二条通道 |
+| Tilt 的相机 roll 未直接生效 | 同上，目前通过 `GetCurrentTiltRoll()` 暴露给相机侧 |
+| 非 Active/Target 的 Pose 不求值 | “全 Pose 常驻求值”尚未实现，这些 Pose 里的 Recoil/Bob 状态会冻结 |
+
+动画器状态目前由 Animator 自己保存（`Output` + 内部状态），因此**每个 Pose 每帧必须只求值一次**；组件的 `ActivePose == TargetPose` 分支已做保护。
 
 ---
 
