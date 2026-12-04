@@ -20,7 +20,7 @@
 Component.Tick
   ├─ 更新共享时间、收集输入（ControlRotation / 输入向量 / 速度等）→ 组装 Context
   ├─ 对所有 Pose：Pose.Evaluate(Context)   // 常驻求值，保持状态热
-  ├─ Blend(CurrentPose.Output, TargetPose.Output, BlendAlpha)
+  ├─ Blend(ActivePose.Output, TargetPose.Output, BlendAlpha)
   └─ 输出最终 Transform
 ```
 
@@ -29,9 +29,9 @@ Component.Tick
 | 数据类型 | 变量 | 说明 |
 | --- | --- | --- |
 | UWeaponAnimDefinition | AnimDefinition | 配置文件（DataAsset） |
-| Pose 数组 | RuntimePoses | 从 DA 的 Pose 深拷贝得到的运行时 Pose 列表，全部常驻求值 |
-| Pose 引用 | CurrentPose | 当前参与输出的 Pose |
-| Pose 引用 | TargetPose | Blend 目标 Pose |
+| Pose 数组 | Poses | `TArray<FWeaponPoseEntry>`，每条 = 名字 + Animator 数组；运行时常驻求值 |
+| int32 | ActivePoseIndex | 当前参与输出的 Pose 下标 |
+| int32 | TargetPoseIndex | Blend 目标 Pose 下标 |
 | float | BlendAlpha | 0~1，按 BlendTime / BlendCurve 推进 |
 | float | BlendTime | 切换时长 |
 | UCurveFloat | BlendCurve | 可选，Blend 曲线 |
@@ -80,53 +80,53 @@ Component.Tick
 
 | 数据类型 | 变量 | 说明 |
 | --- | --- | --- |
-| Pose 数组 | Poses | 此配置所包含的所有 Pose |
+| Pose 条目数组 | Poses | `TArray<FWeaponPoseEntry>`，此配置所包含的所有 Pose |
 
 ### 关键约束：DA 只读模板 + 运行时深拷贝
 
 - DA 里的 Poses 是**只读模板**，任何运行时都不得直接写 DA 中的对象。
-- 组件加载时通过 `DuplicateObject` 深拷贝到 `RuntimePoses`（Outer = 组件），此后所有逻辑只作用于副本。
-- `DuplicateObject` 会顺着 Outer 链深拷贝嵌套的 Instanced 子对象（Pose → Animator），并重新挂到副本下。
-- **两级数组都必须标 `Instanced`**：
-  - `WeaponAnimDefinition.Poses` → `Instanced`
-  - `WeaponAnimationPose.Animators` → `Instanced`
-- **Animator / Pose 类需要 `EditInlineNew` + `DefaultToInstanced`**（Animator 基类为 `Abstract`），保证编辑器内联创建且默认 Instanced。
+- 组件加载时通过 `DuplicateObject` 深拷贝到组件的 `Poses`（Outer = 组件），此后所有逻辑只作用于副本。
+- `FWeaponPoseEntry.Animators` 标了 `Instanced`，`FStructProperty::InstanceSubobjects` 会在复制时转调 `UStruct::InstanceSubobjectTemplates`，因此嵌套在 struct 里的 Animator 照样被深拷贝。
+- **`Instanced` 只能标在 object / object 数组 / object set / object 值的 map 上**（UHT 硬约束），所以不能写成 `TMap<FName, TArray<Animator>>`——那条路编译不过。
+- **Animator 类需要 `EditInlineNew` + `DefaultToInstanced`**（基类为 `Abstract`），保证编辑器内联创建且默认 Instanced。
 - 非 Instanced 的引用（`UCurveFloat`、`TSubclassOf` 等资产）在复制时**保持共享**，这正是期望行为。
 - 运行时副本必须由 `UPROPERTY` 持有，避免被 GC 回收。
 
 ---
 
-# UWeaponAnimationPose
+# FWeaponPoseEntry
 
-- 父类：UObject
-- 职责：**纯粹的组合容器**。只持有一组 Animator，自身不含任何位姿数据。
+- 类型：`USTRUCT`（**不是** UObject）。定义在 `Config/WeaponAnimDefinition.h`，组件和 DA 共用。
+- 职责：**纯粹的数据条目**。一个名字 + 一组 Animator，不含任何位姿数据。
 
 ## 成员变量
 
 | 数据类型 | 变量 | 说明 |
 | --- | --- | --- |
-| UWeaponAnimatorBase 数组 | Animators | 唯一的数据成员：一组 Animator，第 0 个即基座 |
+| FName | PoseName | Pose 名，`SetTargetPose` 的查找键 |
+| UWeaponAnimatorBase 数组 | Animators | `Instanced` 的 Animator 数组，第 0 个即基座 |
 
-> 原本的 `Base` / `BaseRotation` / `Pivot` 字段已全部移除：基准位姿由首位 Animator（`UWeaponAnimator_FixedDelta`）提供，旋转中心由各 Animator 用命名锚点引用。
+> 用 struct 而不是 UObject：省掉每个武器实例 N 个 Pose 对象和一层 Outer 链，同时保留「一个 Pose 的 Animator 连续排列、可拖拽排序」。
+> `Base` / `BaseRotation` / `Pivot` 早已移除：基准位姿由首位 Animator（`UWeaponAnimator_FixedDelta`）提供，旋转中心由各 Animator 用命名锚点引用。
 
 ## 职责边界（关键）
 
 | 归属 | 负责内容 |
 | --- | --- |
 | `UWeaponAnimatorBase` | **全部位移/旋转合成公式**：自身 `LocationOffset` / `RotationOffset` / `AnchorName` 如何合成成一份对外贡献（含绕预设锚点旋转带来的位移） |
-| `UWeaponAnimationPose` | 只做**链式串接**：按数组顺序 `Output = Animator->Evaluate() * Output`，不做 `Σ` / `Π` 加法 |
+| 组件 `EvaluatePose(int32)` | 只做**链式串接**：按数组顺序 `Output = Animator->Evaluate() * Output`，不做 `Σ` / `Π` 加法 |
 
-- Pose **不读锚点、不读 Base**——这些概念不存在于 Pose 层。
-- 因此新增一种“合成方式”只需要动 Animator，不需要改 Pose。
+- 组件层**不读锚点、不读 Base**——这些概念不存在于 Pose/组件层。
+- 因此新增一种“合成方式”只需要动 Animator，不需要动组件。
 
 ## 基座约定
 
 - **没有专门的根字段/根标记**：链式合成里「数组第 0 个元素 = 最外层父变换」就是基座，放一个 `UWeaponAnimator_FixedDelta` 即可。
-- 唯一的自检：组件 `BeginPlay` 检查每个 Pose 的 `Animators` 非空（空 Pose 打 Warning），不做根的识别/唯一性校验。
+- 唯一的自检：组件 `BeginPlay` 检查每条 Pose 的 `Animators` 非空、`PoseName` 非空且不重复，不做根的识别/唯一性校验。
 
 ## 求值规则（链式合成）
 
-Pose 不做加法，而是按数组顺序**链式相乘**（`UWeaponAnimationPose::Evaluate`）：
+Pose 不做加法，而是按数组顺序**链式相乘**（`UWeaponAnimComponent::EvaluatePose`）：
 
 ```cpp
 FTransform Output = FTransform::Identity;
@@ -160,12 +160,12 @@ Pose 不读 `Anchors`、也不区分根：所有公式在 Animator 内完成。
 
 | 情况 | 结果 |
 | --- | --- |
-| 只剩基座（无效果） | 输出 = 第 0 个 Animator 的 `Evaluate()` 结果 |
+| 只剩基座（无效果） | 输出 = 该 Pose 第 0 个 Animator 的 `Evaluate()` 结果 |
 | 数组中有 null 元素 | 跳过，不影响其它元素 |
 | 未配 `AnchorName` 或表中未命中（`A_i == 0`） | `L_i = Output.GetLocation()`，退化为纯位移（建议抛 Warning） |
 | 纯旋转（`LocationOffset == 0`、`A_i != 0`） | `L_i = A_i - Q_i.RotateVector(A_i)`，武器绕该点转动、枪身被带开 |
 | 第 0 个元素不是基座 | 它就成了最外层父变换，武器位置会漂；这类错误不做校验，靠基座放在首位这条约定 |
-| 空 Pose | 输出单位变换（`FTransform::Identity`） |
+| 空 Pose / 越界下标 | 输出单位变换（`FTransform::Identity`） |
 
 > 锚点（`AnchorName` 解析出的 `A_i`）与 `LocationOffset` 统一为**根（武器）局部空间**，不是世界空间，也不是“上一个 Animator 之后”的空间。
 
@@ -265,5 +265,5 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 | 位移随旋转转动 | 已定：效果层随**根旋转**转动；根位移本身不被旋转，因此旧组件的 Base 数值可直接迁移，无需重调 |
 | 瞄具对齐（旧 ADSCorrection） | 锚点只覆盖“旋转导致瞄具偏移”的部分；瞄具落点的平移补偿需要独立的 ADSAlignAnimator（待补） |
 | 基座识别 | 已定：不加根字段/标记，数组第 0 个即基座；`BeginPlay` 只检查 Pose 非空 |
-| 同一 Pose 每帧重复求值 | 已修：组件对 `ActivePose == TargetPose` 只求值一次（否则 Bob/Sway 会跑 2 倍速） |
+| 同一 Pose 每帧重复求值 | 已修：组件对 `ActivePoseIndex == TargetPoseIndex` 只求值一次（否则 Bob/Sway 会跑 2 倍速） |
 | Animator 基类具体事件钩子清单 | 随 Fire / Jump 等需求逐步添加 |

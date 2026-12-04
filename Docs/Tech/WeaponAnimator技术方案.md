@@ -28,7 +28,7 @@
 UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 Transform
   ├─ Anchors                —— 预设锚点表 TMap<FName, FVector>（根/武器局部空间）
   ├─ UWeaponAnimDefinition  —— DataAsset，纯配置模板（只读）
-  │    └─ UWeaponAnimationPose[]     —— 姿态（纯组合容器，无位姿字段）
+  │    └─ FWeaponPoseEntry[]        —— 姿态（struct：名字 + Animator 数组）
   │         └─ UWeaponAnimatorBase[] —— 效果器
   │              ├─ LocationOffset / RotationOffset / AnchorName（绕锚点矫正在此完成）
   │              ├─ UWeaponAnimator_FixedDelta —— 基座（放在数组首位），提供基准位姿（替代 Base/BaseRotation）
@@ -76,9 +76,9 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | 成员 | 类型 | 说明 |
 | --- | --- | --- |
 | AnimDefinition | `TObjectPtr<UWeaponAnimDefinition>` | 配置 DA（`EditAnywhere, BlueprintReadWrite`） |
-| RuntimePoses | `UPROPERTY() TArray<TObjectPtr<UWeaponAnimationPose>>` | DA 的深拷贝，全部常驻求值 |
-| CurrentPose | `UPROPERTY() TObjectPtr<UWeaponAnimationPose>` | 当前参与输出 |
-| TargetPose | `UPROPERTY() TObjectPtr<UWeaponAnimationPose>` | Blend 目标 |
+| Poses | `UPROPERTY(EditAnywhere) TArray<FWeaponPoseEntry>` | 姿态条目（名字 + Instanced Animator 数组），运行时常驻求值 |
+| ActivePoseIndex | `int32` | 当前参与输出的条目下标 |
+| TargetPoseIndex | `int32` | Blend 目标条目下标 |
 | BlendAlpha | `float` | 0~1 |
 | BlendTime | `float` | 切换时长 |
 | BlendCurve | `TObjectPtr<UCurveFloat>` | 可选 Blend 曲线 |
@@ -92,8 +92,8 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 Tick:
   1. 更新 ElapsedTime / DeltaTime
   2. 收集输入（ControlRotation + 差值、CMC 输入向量与速度）→ 组装 Context
-  3. for Pose in RuntimePoses: Pose.Evaluate(Context)   // 全量常驻求值
-  4. Current = CurrentPose.Output
+  3. for Pose in Poses: EvaluatePose(i)                 // 全量常驻求值
+  4. Current = EvaluatePose(ActivePoseIndex)
      Target  = TargetPose.Output（无切换时等于 Current）
      Final   = Blend(Current, Target, BlendAlpha)
   5. 输出 Final Transform（供外部 / 子类读取）
@@ -123,22 +123,23 @@ Tick:
 
 | 成员 | 类型 | 说明 |
 | --- | --- | --- |
-| Poses | `UPROPERTY(EditDefaultsOnly, Instanced, BlueprintReadOnly) TArray<TObjectPtr<UWeaponAnimationPose>>` | 所有 Pose |
+| Poses | `UPROPERTY(EditDefaultsOnly) TArray<FWeaponPoseEntry>` | 所有姿态条目（`Instanced` 标在条目内部的 Animator 数组上） |
 
-### 3.3 UWeaponAnimationPose
+### 3.3 FWeaponPoseEntry
 
 - 父类：`UObject`
 - 职责：定义一种姿态，作为 Animator 的组合容器并对其输出做机械聚合。
 
 | 成员 | 类型 | 说明 |
 | --- | --- | --- |
-| Animators | `UPROPERTY(EditAnywhere, Instanced, BlueprintReadOnly) TArray<TObjectPtr<UWeaponAnimatorBase>>` | 唯一成员：效果器列表，第 0 个即基座 |
+| PoseName | `FName` | Pose 名，`SetTargetPose` 的查找键 |
+| Animators | `UPROPERTY(EditAnywhere, Instanced, BlueprintReadOnly) TArray<TObjectPtr<UWeaponAnimatorBase>>` | 效果器列表，第 0 个即基座 |
 
 > 已移除 `Base` / `BaseRotation` / `Pivot`：基准位姿由放在数组首位的 `UWeaponAnimator_FixedDelta` 提供，旋转中心以命名锚点下放到各 Animator。Pose 不再持有任何位姿数据，也不再实现合成公式。
 
 #### 输出规则（链式合成）
 
-Pose 不做加法，按数组顺序链式相乘（`UWeaponAnimationPose::Evaluate`）：
+Pose 不做加法，按数组顺序链式相乘（`UWeaponAnimComponent::EvaluatePose`）：
 
 ```cpp
 FTransform Output = FTransform::Identity;
@@ -276,10 +277,10 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 | 类型 | 例子 | 处理 |
 | --- | --- | --- |
 | 全局武器/角色事件 | Fire、Jump、Land | 广播给所有 Pose 的所有 Animator |
-| Pose 选择事件 | StartADS、EndADS、切 Stance | 不广播，只切换 CurrentPose / TargetPose |
+| Pose 选择事件 | StartADS、EndADS、切 Stance | 不广播，只切换 ActivePoseIndex / TargetPoseIndex |
 
 - 组件暴露显式接口（如 `Fire()`），遍历 Animator 调用对应钩子（基类空实现，无需 Cast）。
-- 广播范围：所有 RuntimePoses 的 Animator，而非只当前 Pose。
+- 广播范围：所有 Pose 的所有 Animator，而非只当前 Pose。
 
 ### 4.3 时间模型
 
@@ -300,25 +301,23 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 ### 5.1 DA 只读模板 + 运行时深拷贝
 
 - DA 中 Poses 为只读模板，运行时严禁写入。
-- 组件加载时 `DuplicateObject` 深拷贝到 `RuntimePoses`（Outer = 组件）。
+- 组件加载时 `DuplicateObject` 深拷贝到组件自己的 `Poses`（Outer = 组件）。
 - 拷贝行为：
-  - Instanced 子对象图（Pose → Animator）→ 深拷贝，Outer 重新挂到副本下。
+  - `FWeaponPoseEntry.Animators`（Instanced）→ 深拷贝，Outer 重新挂到组件下（`FStructProperty::InstanceSubobjects` → `UStruct::InstanceSubobjectTemplates`）。
   - 非 Instanced 引用（Curve / Class 等资产）→ 保持共享（期望行为）。
 
 ### 5.2 Instanced 约束（关键）
 
-- 两级数组均须 `Instanced`：
-  - `UWeaponAnimDefinition::Poses`
-  - `UWeaponAnimationPose::Animators`
+- `FWeaponPoseEntry::Animators` 必须标 `Instanced`（array of objects，UHT 允许）；`FWeaponPoseEntry` 本身是 struct，不需要 `Instanced`。
+- **UHT 硬约束**：`Instanced` 只能用于 object、object 数组、object set、object 值类型的 map。所以不要用 `TMap<FName, TArray<Animator>>`（编译不过），也不要指望类上的 `DefaultToInstanced` 替代属性上的 `Instanced`（前者只参与 `FObjectInstancingGraph`，不置 `CPF_InstancedReference`）。
 - `UWeaponAnimatorBase`：`Abstract + EditInlineNew + DefaultToInstanced + Blueprintable`。
-- `UWeaponAnimationPose`：`EditInlineNew + DefaultToInstanced`。
 - 基座（`UWeaponAnimator_FixedDelta`）不需要单独字段：它就是 `Animators` 的第 0 个元素。
 - 加载时只需确保每个 Pose 的 `Animators` 非空（空 Pose 打 Warning）。
 
 ### 5.3 GC
 
-- `RuntimePoses`、`CurrentPose`、`TargetPose`、`AnimDefinition` 均须 `UPROPERTY` 持有。
-- 深拷贝后的子对象通过 `RuntimePoses` → `Animators` 的 UPROPERTY 链可达，无需额外注册。
+- `Poses`、`AnimDefinition` 均须 `UPROPERTY` 持有（`FWeaponPoseEntry` 是值类型，不需要额外对象）。
+- 深拷贝后的 Animator 通过 `Poses` → `Animators` 的 UPROPERTY 链可达，无需额外注册。
 
 ### 5.4 验证方法
 
@@ -392,7 +391,7 @@ check(CopiedPose->Animators.Num() > 0);             // Pose 不能是空的
 ### 里程碑 1：骨架与接口
 
 - [ ] 建立核心类与 EvalSpec/Output 结构（含基座 Animator `UWeaponAnimator_FixedDelta`）
-- [ ] 实现 `LoadAnimDefinition` 深拷贝（Instanced 子对象 + Pose 非空检查）
+- [ ] 实现 `LoadAnimDefinition` 深拷贝（整份 `TArray<FWeaponPoseEntry>` + Animator 子对象 + 非空/重名校验）
 - [ ] 实现 `UWeaponAnimatorBase` 的锚点矫正（基类 `Evaluate` 收尾，后续可拆为 `FinalizeOutput`）与组件级 `Anchors` 缓存
 - [ ] 实现 Pose Evaluate（仅链式相乘，靠前 = 更外层）
 - [ ] 实现 Component Tick 驱动 + Blend + 输出

@@ -20,8 +20,8 @@ Unreal Engine 5.8 plugin (`LazarusProtocol` project). Module: `Source/WeaponAnim
 
 Design source of truth: `Docs/Design/WeaponAnimator.md`.
 
-- Hierarchy: `UWeaponAnimComponent` → `Poses[]` (`UWeaponAnimationPose`) → `Animators[]` (`UWeaponAnimatorBase`).
-- **A pose holds nothing but `Animators`.** No `Base` / `BaseRotation` / `Pivot`, no root/`bIsRoot` flag. Index 0 is the base by convention.
+- Hierarchy: `UWeaponAnimComponent` → `Poses` (`TArray<FWeaponPoseEntry>`, a struct) → `Animators` (`Instanced TArray<TObjectPtr<UWeaponAnimatorBase>>`). There is no pose UObject.
+- **A pose is just `PoseName` + `Animators`.** No `Base` / `BaseRotation` / `Pivot`, no root/`bIsRoot` flag. Index 0 of a pose's animator array is the base by convention.
 - **Composition is chained, not additive:** `Output = Animator->Evaluate(Spec) * Output`, so earlier elements are the outer/parent transforms and index 0 ends up as the final parent. Order is semantic — do not treat it as commutative.
 - **The transform math lives in `UWeaponAnimatorBase::Evaluate`.** Subclasses write their local transform into `Output` and must call `Super::Evaluate(Spec)`; the base applies the anchor pivot correction.
 - **Pivot correction:** `L' = L + (A - Q·A)` where `A = AnimComponent->GetAnchorPosition(AnchorName)` (rest weapon space) and `Q = Output.GetRotation()`. Sign and term matter:
@@ -30,7 +30,7 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
 - **Rigid transforms only:** force `Scale3D` to 1; `Delta`/`Output` scale is ignored.
 - **Each pose is evaluated at most once per frame.** Evaluating the same pose twice advances stateful animators (bob/sway) at double speed.
 - **Blend the final transform only:** `FMath::Lerp` + `FQuat::Slerp` (see `UWeaponAnimComponent::BlendTransforms`). Do not use `FTransform::BlendWith` — it uses `FastLerp` and also interpolates scale.
-- **`Instanced` must be written on the property**, not just `DefaultToInstanced` on the class (`Poses[]`, `Animators[]`). Class flags alone do not give the details panel inline creation nor `DuplicateObject` subobject duplication.
+- **`Instanced` must be written on the property**, not just `DefaultToInstanced` on the class (`FWeaponPoseEntry::Animators`). Class flags alone do not give the details panel inline creation nor `DuplicateObject` subobject duplication. UHT only accepts `Instanced` on an object / array of objects / set of objects / map with object value — never use `TMap<FName, TArray<Animator>>`.
 - The component only outputs a transform. It must never hold or drive `WeaponRoot` / `Sight` / `CameraRoot`.
 
 ---

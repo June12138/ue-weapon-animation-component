@@ -5,9 +5,8 @@
 #include "CoreMinimal.h"
 #include "Animators/WeaponAnimEvalSpec.h"
 #include "Components/ActorComponent.h"
+#include "Config/WeaponAnimDefinition.h"
 #include "WeaponAnimComponent.generated.h"
-
-class UWeaponAnimationPose;
 
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class WEAPONANIMPLUGIN_API UWeaponAnimComponent : public UActorComponent
@@ -26,20 +25,26 @@ public:
 	// Called every frame
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType,
 	                           FActorComponentTickFunction* ThisTickFunction) override;
-	UPROPERTY(EditAnywhere, Instanced, BlueprintReadOnly)
-	TArray<TObjectPtr<UWeaponAnimationPose>> Poses;
+
+	/**
+	 * Poses of this weapon. Each entry is a name plus its chained animators; entries earlier in
+	 * a pose's animator array are outer transforms, so element 0 is the base of that pose.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+	TArray<FWeaponPoseEntry> Poses;
 private:
-	// pose transition
-	UPROPERTY(Transient)
-	TObjectPtr<UWeaponAnimationPose> ActivePose;
-	UPROPERTY(Transient)
-	TObjectPtr<UWeaponAnimationPose> TargetPose;
+	// pose transition (indices into Poses, INDEX_NONE = none)
+	int32 ActivePoseIndex = INDEX_NONE;
+	int32 TargetPoseIndex = INDEX_NONE;
 	/** 0 = fully ActivePose, 1 = fully TargetPose */
 	float PoseTransitionAlpha = 1.f;
 	bool bIsTransitioning = false;
 	float PoseTransitionRate = 1.f;
 	void TransitPose(float DeltaTime);
 	static FTransform BlendTransforms(const FTransform& From, const FTransform& To, float Alpha);
+	int32 FindPoseIndex(FName PoseName) const;
+	/** Evaluates one pose entry, chaining its animators (earlier = outer) */
+	FTransform EvaluatePose(int32 PoseIndex);
 public:
 	UFUNCTION(BlueprintCallable)
 	void LoadAnimDefinition();
@@ -76,7 +81,7 @@ private:
 	FRotator LastControlRotation = FRotator::ZeroRotator;
 public:
 	// anchors
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Anchor")
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchor")
 	TMap<FName, FVector> Anchors;
 	UFUNCTION(BlueprintCallable, Category = "Anchor")
 	FVector GetAnchorPosition(FName AnchorName) const;

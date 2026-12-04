@@ -3,7 +3,6 @@
 
 #include "WeaponAnimComponent.h"
 
-#include "Animators/WeaponAnimationPose.h"
 #include "Animators/WeaponAnimatorBase.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -16,15 +15,11 @@ namespace
 {
 	/** Visits every animator of every pose (null entries skipped) */
 	template <typename FuncType>
-	void ForEachAnimator(const TArray<TObjectPtr<UWeaponAnimationPose>>& Poses, FuncType&& Func)
+	void ForEachAnimator(const TArray<FWeaponPoseEntry>& Poses, FuncType&& Func)
 	{
-		for (const TObjectPtr<UWeaponAnimationPose>& Pose : Poses)
+		for (const FWeaponPoseEntry& Pose : Poses)
 		{
-			if (!Pose)
-			{
-				continue;
-			}
-			for (const TObjectPtr<UWeaponAnimatorBase>& Animator : Pose->Animators)
+			for (const TObjectPtr<UWeaponAnimatorBase>& Animator : Pose.Animators)
 			{
 				if (Animator)
 				{
@@ -52,52 +47,39 @@ void UWeaponAnimComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	ActivePose = nullptr;
-	for (const TObjectPtr<UWeaponAnimationPose>& Pose : Poses)
+	ActivePoseIndex = Poses.Num() > 0 ? 0 : INDEX_NONE;
+
+	if (ActivePoseIndex == INDEX_NONE)
 	{
-		if (Pose)
-		{
-			ActivePose = Pose;
-			break;
-		}
+		UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: no pose configured, output stays at identity"), *GetName());
 	}
 
-	if (!ActivePose)
-	{
-		UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: no usable pose, output stays at identity"), *GetName());
-	}
-
-	// Sanity checks: every pose must contain animators; names are used by SetTargetPose, so they must be set and unique
+	// Sanity checks: every pose needs animators and a unique, non-empty name
 	TSet<FName> PoseNames;
-	for (const TObjectPtr<UWeaponAnimationPose>& Pose : Poses)
+	for (const FWeaponPoseEntry& Pose : Poses)
 	{
-		if (!Pose)
+		if (Pose.Animators.Num() == 0)
 		{
-			continue;
+			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose '%s' has no animator"),
+				*GetName(), *Pose.PoseName.ToString());
 		}
 
-		if (Pose->Animators.Num() == 0)
+		if (Pose.PoseName.IsNone())
 		{
-			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s/%s: pose has no animator"),
-				*GetName(), *Pose->GetName());
+			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: a pose has no PoseName"), *GetName());
 		}
-
-		if (Pose->PoseName.IsNone())
+		else if (PoseNames.Contains(Pose.PoseName))
 		{
-			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s/%s: PoseName is not set"), *GetName(), *Pose->GetName());
-		}
-		else if (PoseNames.Contains(Pose->PoseName))
-		{
-			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s/%s: duplicate PoseName '%s'"),
-				*GetName(), *Pose->GetName(), *Pose->PoseName.ToString());
+			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: duplicate PoseName '%s'"),
+				*GetName(), *Pose.PoseName.ToString());
 		}
 		else
 		{
-			PoseNames.Add(Pose->PoseName);
+			PoseNames.Add(Pose.PoseName);
 		}
 	}
 
-	TargetPose = ActivePose;
+	TargetPoseIndex = ActivePoseIndex;
 	PoseTransitionAlpha = 1.f;
 	bIsTransitioning = false;
 }
@@ -135,6 +117,42 @@ void UWeaponAnimComponent::CollectInput()
 	}
 }
 
+int32 UWeaponAnimComponent::FindPoseIndex(FName PoseName) const
+{
+	for (int32 Index = 0; Index < Poses.Num(); ++Index)
+	{
+		if (Poses[Index].PoseName == PoseName)
+		{
+			return Index;
+		}
+	}
+	return INDEX_NONE;
+}
+
+FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
+{
+	FTransform Output = FTransform::Identity;
+
+	if (!Poses.IsValidIndex(PoseIndex))
+	{
+		return Output;
+	}
+
+	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : Poses[PoseIndex].Animators)
+	{
+		if (!Animator)
+		{
+			continue;
+		}
+		// FTransform::Multiply treats A as the child and B as the parent (T = Q(B)*T(A) + T(B)),
+		// so "Animator * Output" makes the earlier array element the outer transform; index 0 ends up
+		// as the final parent of the whole chain.
+		Output = Animator->Evaluate(EvalSpec) * Output;
+	}
+
+	return Output;
+}
+
 
 // Called every frame
 void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
@@ -152,15 +170,15 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	// 1. Evaluate each pose once per frame: evaluating twice when Active == Target would advance
 	//    the animators' internal state at double speed
 	FTransform ActiveTransform = FTransform::Identity;
-	if (ActivePose)
+	if (Poses.IsValidIndex(ActivePoseIndex))
 	{
-		ActiveTransform = ActivePose->Evaluate(EvalSpec);
+		ActiveTransform = EvaluatePose(ActivePoseIndex);
 	}
 
 	FTransform TargetTransform = ActiveTransform;
-	if (TargetPose && TargetPose != ActivePose)
+	if (TargetPoseIndex != ActivePoseIndex && Poses.IsValidIndex(TargetPoseIndex))
 	{
-		TargetTransform = TargetPose->Evaluate(EvalSpec);
+		TargetTransform = EvaluatePose(TargetPoseIndex);
 	}
 
 	// 2. Advance the transition
@@ -169,8 +187,8 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		TransitPose(DeltaTime);
 	}
 
-	// 3. Blend: the source is always the live output of ActivePose
-	// TODO: interrupting a transition restarts from the stale ActivePose (pending detailed design)
+	// 3. Blend: the source is always the live output of the active pose
+	// TODO: interrupting a transition restarts from the stale active pose (pending detailed design)
 	OutputTransform = BlendTransforms(ActiveTransform, TargetTransform, PoseTransitionAlpha);
 }
 
@@ -183,8 +201,8 @@ void UWeaponAnimComponent::TransitPose(float DeltaTime)
 		PoseTransitionAlpha = 1.f;
 		bIsTransitioning = false;
 		// Once the transition finishes, promote the target to source, otherwise the next switch
-		// would start from a stale ActivePose
-		ActivePose = TargetPose;
+		// would start from a stale pose
+		ActivePoseIndex = TargetPoseIndex;
 	}
 }
 
@@ -208,42 +226,33 @@ FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const F
 
 void UWeaponAnimComponent::LoadAnimDefinition()
 {
-	// TODO: copy the pose templates out of a UWeaponAnimDefinition asset (DuplicateObject) into Poses
+	// TODO: copy the pose entries out of a UWeaponAnimDefinition asset (DuplicateObject) into Poses
 }
 
 void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 {
-	UWeaponAnimationPose* Found = nullptr;
-	for (const TObjectPtr<UWeaponAnimationPose>& Pose : Poses)
-	{
-		if (Pose && Pose->PoseName == PoseName)
-		{
-			Found = Pose;
-			break;
-		}
-	}
-
-	if (!Found)
+	const int32 FoundIndex = FindPoseIndex(PoseName);
+	if (FoundIndex == INDEX_NONE)
 	{
 		UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose '%s' not found"), *GetName(), *PoseName.ToString());
 		return;
 	}
 
 	// Already on the target, or already transitioning towards it: do not restart
-	if (Found == TargetPose && (bIsTransitioning || Found == ActivePose))
+	if (FoundIndex == TargetPoseIndex && (bIsTransitioning || FoundIndex == ActivePoseIndex))
 	{
 		return;
 	}
 
-	// TODO: switching again mid-transition restarts from ActivePose (pending detailed design)
+	// TODO: switching again mid-transition restarts from the active pose (pending detailed design)
 
-	TargetPose = Found;
+	TargetPoseIndex = FoundIndex;
 	PoseTransitionAlpha = 0.f;
 
 	if (TransitionTime <= KINDA_SMALL_NUMBER)
 	{
 		// Instant switch
-		ActivePose = TargetPose;
+		ActivePoseIndex = TargetPoseIndex;
 		PoseTransitionAlpha = 1.f;
 		bIsTransitioning = false;
 		return;
