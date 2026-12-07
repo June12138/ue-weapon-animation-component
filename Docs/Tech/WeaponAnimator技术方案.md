@@ -588,12 +588,43 @@ for Config in Pose.Animators:
 - 基座（`UWeaponAnimator_FixedDelta`）不需要单独字段：它就是 `Animators` 的第 0 个 params。
 - **不需要**额外模块：`TInstancedStruct` 在 5.6+ 属于 `CoreUObject`（`CoreUObject/Public/StructUtils/InstancedStruct.h`）。旧的实验性 `StructUtils` 插件已废弃（`DeprecatedEngineVersion: 5.5`），**不要**加，否则 UBT 报找不到模块。
 
-### 5.3 GC
+### 5.3 GC 与内存
 
-- `AnimDefinition`、`RuntimePoses` 均须 `UPROPERTY` 持有。
-- 运行时 animator 以组件为 Outer，通过 `RuntimePoses` 的 UPROPERTY 链可达。
-- `Poses` 是纯值 struct 数组，不涉及 GC；但 params 里的 `TObjectPtr<UCurveFloat>` / `TSubclassOf<UCameraShakeBase>` 是对象引用，靠 `Poses` 的 UPROPERTY 链 + animator 的 `UPROPERTY() Params` 副本共同保活。
-- 事件接口缓存（`FireAnimators` 等）是**裸指针**，生存由 `RuntimePoses` 的 UPROPERTY 保证；重建 animator 时必须重建缓存。
+#### 保活链（已核对引擎源码）
+
+| 数据 | 类型 | 谁保活 | 回收方式 |
+| --- | --- | --- | --- |
+| `RuntimePoses` 里的 animator | `UObject` | `UPROPERTY() TArray<FWeaponPoseRuntime>` → `UPROPERTY() TArray<TObjectPtr<UWeaponAnimatorBase>>` | `RuntimePoses.Reset()` 后不可达 → 下次 GC 回收 |
+| params 里的 `TObjectPtr<UCurveFloat>` 等 | 对象引用，藏在 `TInstancedStruct` 内 | 见下 | 引用计数归零后 GC 回收 |
+| params 的**数据本体** | `FInstancedStruct` 的 `FMemory::Malloc` 内存 | **不参与 GC** | `~FInstancedStruct` → `Reset()` → `DestroyStruct` + `FMemory::Free`，**确定性释放** |
+
+**`TInstancedStruct` 里的对象引用确实会被 GC 追踪**（5.8 源码核对，完整链路）：
+
+```
+TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstancedStruct>)
+  → FArrayProperty::AddReferencedObjects
+  → CollectArrayReferences             (UObjectGlobals.cpp)
+  → CollectStructReferences(FInstancedStruct)          // 内层 struct 就是 FInstancedStruct
+  → Struct->StructFlags & STRUCT_AddStructReferencedObjects
+  → FInstancedStruct::AddStructReferencedObjects        (InstancedStruct.cpp:506)
+  → Collector.AddPropertyReferencesWithStructARO(ScriptStruct, GetMutableMemory())
+  → CollectStructReferences(具体 params struct)         // 走具体 struct 的属性
+  → TObjectPtr<UCurveFloat> 被当作强引用收集
+```
+
+`FInstancedStruct` 的 `TStructOpsTypeTraits` 开了 `WithAddStructReferencedObjects = true`，所以上面第 4 步成立。**因此曲线资产不会因为被包在 InstancedStruct 里而丢失引用。**
+
+**Outer 不保活子对象**：UE 的 GC **从不遍历 Outer 链**（`GarbageCollection.cpp` 里 `GetOuter` 只出现在 `FReferenceFinder::LimitOuter`，与可达性分析无关）。所以 animator 的 Outer 是组件这件事**不会**让它们泄漏；真正保活它们的是 `RuntimePoses` 的 UPROPERTY。丢掉 `RuntimePoses` 就会真的被回收。
+
+#### 内存约束
+
+- **`LoadAnimDefinition()` 不要高频调用**。每次调用会：丢掉 N×M 个旧 animator（变成垃圾，等下次 GC 才回收）+ 重建 N×M 个新 animator + 对 `Poses` 做一次值拷贝（N×M 次 `FMemory::Malloc` + `Free`，因为 `FInstancedStruct` 的拷贝构造函数是深拷贝）。换枪时调一次没问题，每帧调就是垃圾洪水。
+- 只想清运行时状态时用 `ResetAnimatorStates()`，它不重建对象、不产生垃圾。
+- **事件缓存的顺序约束**：`FireAnimators` / `JumpAnimators` / `TiltAnimators` 是**接口裸指针**。`BuildRuntimeAnimators()` 必须**先清空缓存再释放 animator**（现在由 `ClearAnimatorCaches()` 保证），否则中间窗口里缓存指向已释放的对象。窗口内没有 GC、没有事件派发，所以旧顺序也不会立刻出事，但顺序错了就是在埋雷。
+- **`NewObject` 不能碰抽象类**：`UWeaponAnimatorBase` 是 `UCLASS(ABSTRACT)`，对抽象类 `NewObject` 在 Development 下是 `checkf` 硬崩（`UObjectGlobals.cpp` 的 `StaticAllocateObject`）。`BuildRuntimeAnimators` 已在 `NewObject` 之前挡掉抽象类。
+- **params 数据存了两份**：组件的 `Poses`（`TInstancedStruct`）+ 每个 animator 的 `UPROPERTY() Params`（普通 struct 副本）。4 pose × 6 animator ≈ 24 份副本，每组件约 2~3 KB，可忽略；换来的是 animator 不依赖 `Poses` 数组的生命周期。
+- **编辑器热重载**：params struct 布局变更时 `FStructReinstancer` 会 reinstanc 资产里的 instanced struct，但组件运行期的副本（`Poses`、animator 的 `Params`）是旧布局 → 陈旧。做编辑器预览时必须处理（重新 `LoadAnimDefinition`）。
+- `Anchors` map 用 `SetAnchorPosition` 写入时不会自动清理，用随机名字会无界增长。
 
 ### 5.3.1 模块依赖与导出宏
 

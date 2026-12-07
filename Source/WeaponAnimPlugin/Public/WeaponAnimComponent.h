@@ -202,6 +202,8 @@ private:
 
 	/** Visits every runtime animator and caches the capability interfaces it implements */
 	void RebuildAnimatorCaches();
+	/** Empties the event caches; must happen before the animators they point at are released */
+	void ClearAnimatorCaches();
 
 	// side-effect channel queries, per pose
 	float GetPoseCameraRoll(int32 PoseIndex) const;

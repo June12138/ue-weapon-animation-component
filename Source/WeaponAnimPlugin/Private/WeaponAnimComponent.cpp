@@ -63,6 +63,11 @@ void UWeaponAnimComponent::BeginPlay()
 
 void UWeaponAnimComponent::BuildRuntimeAnimators()
 {
+	// Drop the event caches before the animators they point at: the caches hold raw interface
+	// pointers, so they must never outlive the objects they reference. Clearing them first means
+	// the window between "old animators released" and "new caches built" holds no stale pointers.
+	ClearAnimatorCaches();
+
 	RuntimePoses.Reset();
 	RuntimePoses.SetNum(Poses.Num());
 	PoseOutputs.Init(FTransform::Identity, Poses.Num());
@@ -123,6 +128,17 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 				continue;
 			}
 
+			// NewObject on an abstract class is a hard check failure in Development builds, so an
+			// asset that points at the base class (or at any abstract class) must not reach it
+			if (AnimatorClass->HasAnyClassFlags(CLASS_Abstract))
+			{
+				UE_LOG(LogWeaponAnimComponent, Warning,
+					TEXT("%s: pose '%s' has params of type '%s' pointing at the abstract class '%s'; the animator is skipped"),
+					*GetName(), *Pose.PoseName.ToString(), *Params.GetScriptStruct()->GetName(),
+					*AnimatorClass->GetName());
+				continue;
+			}
+
 			UWeaponAnimatorBase* Animator = NewObject<UWeaponAnimatorBase>(this, AnimatorClass);
 			if (!Animator)
 			{
@@ -159,11 +175,16 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 	RebuildAnimatorCaches();
 }
 
-void UWeaponAnimComponent::RebuildAnimatorCaches()
+void UWeaponAnimComponent::ClearAnimatorCaches()
 {
 	FireAnimators.Reset();
 	JumpAnimators.Reset();
 	TiltAnimators.Reset();
+}
+
+void UWeaponAnimComponent::RebuildAnimatorCaches()
+{
+	ClearAnimatorCaches();
 
 	// Only animators implementing a given capability end up in its list, so dispatch never has to
 	// test whether an animator cares about the event.

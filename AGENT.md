@@ -65,6 +65,8 @@ Each animator owns exactly one config (+ its own runtime state). Never reintrodu
 
 **Runtime state:** every animator overrides `ResetState()`; the component exposes `ResetAnimatorStates()` (respawn / reload, keeps the animators) and `LoadAnimDefinition()` (rebuilds them, keeps the current pose by name).
 
+**Memory / GC:** `TInstancedStruct` params are plain malloc'd memory, **not** GC-managed — `~FInstancedStruct` frees them deterministically. The object references *inside* them (`TObjectPtr<UCurveFloat>`) **are** tracked by GC (verified against the 5.8 source; see `Docs/Tech` §5.3). Animators are kept alive by the `RuntimePoses` UPROPERTY — the Outer chain does **not** keep them alive, so dropping `RuntimePoses` really does free them. Two rules: don't call `LoadAnimDefinition()` in a hot path (it churns N×M objects and mallocs), and never let the event caches outlive the animators (`ClearAnimatorCaches()` runs before the release).
+
 Event entry points live on `UWeaponAnimComponent` (`Fire`, `JumpStart`, `JumpMidAir`, `JumpEnd`, `SetTilt`) and are broadcast through the base-class event hooks. Pose switching is not an event: it is `SetTargetPose`. New effects should follow the same pattern: write `Output` in `Evaluate`, call `Super::Evaluate(Spec)` last, and add an event hook on the base class if the effect needs one.
 
 ---
