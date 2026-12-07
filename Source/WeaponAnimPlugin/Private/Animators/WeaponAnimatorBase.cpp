@@ -33,20 +33,25 @@ FVector UWeaponAnimatorBase::JitterVector(const FVector& Value, const FVector& J
 
 FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
-	// Pivot correction for rotating about an anchor: L' = L + (I - Q) * P
-	//  - P == 0 (no anchor, or anchor at origin) contributes nothing, leaving a pure translation
+	// Pivot correction for rotating about an anchor: L' = L + (A - Q * A)
+	//  - A == 0 (no anchor, or anchor at origin) contributes nothing, leaving a pure translation
 	//  - only the anchor term is added; the animator's own offset is not rotated by its own rotation,
 	//    so a base animator keeps its configured position instead of orbiting the origin
 	const FQuat Rotation = Output.GetRotation();
-	const FVector Pivot = Spec.AnimComponent ? Spec.AnimComponent->GetAnchorPosition(AnchorName) : FVector::ZeroVector;
+	const FVector Anchor = Spec.AnimComponent ? Spec.AnimComponent->GetAnchorPosition(AnchorName) : FVector::ZeroVector;
 
-	if (!Rotation.IsIdentity() && !Pivot.IsNearlyZero())
+	if (!Rotation.IsIdentity() && !Anchor.IsNearlyZero())
 	{
-		Output.SetLocation(Output.GetLocation() + Pivot - Rotation.RotateVector(Pivot));
+		Output.SetLocation(Output.GetLocation() + Anchor - Rotation.RotateVector(Anchor));
 	}
 
 	// This system is rigid-only, so force scale to 1 and keep upstream transform multiplication clean
 	Output.SetScale3D(FVector::OneVector);
 
 	return Output;
+}
+
+void UWeaponAnimatorBase::ResetState()
+{
+	Output = FTransform::Identity;
 }

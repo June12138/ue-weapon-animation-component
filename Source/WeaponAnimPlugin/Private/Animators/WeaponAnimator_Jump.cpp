@@ -88,3 +88,13 @@ FTransform UWeaponAnimator_Jump::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	Output = FTransform(FRotator::ZeroRotator, FVector(0.f, 0.f, CurrentJumpOffset), FVector::OneVector);
 	return Super::Evaluate(Spec);
 }
+
+void UWeaponAnimator_Jump::ResetState()
+{
+	Super::ResetState();
+
+	JumpState = EWeaponJumpState::Default;
+	CurrentJumpOffset = 0.f;
+	TargetOffset = 0.f;
+	CurrentInterpolationRate = 0.f;
+}

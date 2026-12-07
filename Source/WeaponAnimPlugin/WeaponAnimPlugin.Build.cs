@@ -14,7 +14,7 @@ public class WeaponAnimPlugin : ModuleRules
 			}
 			);
 				
-		
+			
 		PrivateIncludePaths.AddRange(
 			new string[] {
 				// ... add other private include paths required here ...
@@ -26,24 +26,25 @@ public class WeaponAnimPlugin : ModuleRules
 			new string[]
 			{
 				"Core",
+				// The public headers include ActorComponent, DataAsset, CameraShakeBase and
+				// StructUtils/InstancedStruct.h, so these have to be public dependencies: a module
+				// that only depends on WeaponAnimPlugin must be able to compile against them.
+				// TInstancedStruct / FInstancedStruct live in CoreUObject since 5.6
+				// (the old experimental "StructUtils" module is deprecated, do NOT add it).
+				"CoreUObject",
+				"Engine",
 				// ... add other public dependencies that you statically link with here ...
 			}
 			);
 			
-		
+			
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
-				"CoreUObject",
-				"Engine",
-				"Slate",
-				"SlateCore",
-				// TInstancedStruct / FInstancedStruct live in CoreUObject since 5.6
-				// (the old experimental "StructUtils" module is deprecated, do NOT add it)
-				// ... add private dependencies that you statically link with here ...	
+				// ... add private dependencies that you statically link with here ...
 			}
 			);
-		
+			
 		
 		DynamicallyLoadedModuleNames.AddRange(
 			new string[]

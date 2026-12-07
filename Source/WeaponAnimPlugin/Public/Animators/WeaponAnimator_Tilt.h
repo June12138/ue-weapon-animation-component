@@ -32,9 +32,11 @@ struct WEAPONANIMPLUGIN_API FWeaponTiltParams : public FWeaponAnimatorParamsBase
  * Weapon tilt: leans the weapon to one side and rolls it. The direction is gameplay state
  * pushed in through OnTiltChanged (no toggling logic hidden in the animator).
  *
- * The legacy version applied the roll to CameraRoot, i.e. camera space. This animator only
- * produces the weapon transform; a camera consumer can read GetCurrentTiltRoll() and apply
- * the roll itself until a dedicated camera channel exists.
+ * The legacy version applied the offset and the roll to CameraRoot, i.e. camera space. This
+ * animator only produces the weapon transform; a camera consumer can read
+ * UWeaponAnimComponent::GetCameraRoll() and apply the roll itself. Note that the roll is
+ * applied to the weapon as well, so a camera consumer should pick one of the two rather than
+ * stacking both.
  */
 UCLASS()
 class WEAPONANIMPLUGIN_API UWeaponAnimator_Tilt : public UWeaponAnimatorBase, public IWeaponTiltAnimator
@@ -43,14 +45,12 @@ class WEAPONANIMPLUGIN_API UWeaponAnimator_Tilt : public UWeaponAnimatorBase, pu
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+	virtual void ResetState() override;
 
 	/** IWeaponTiltAnimator */
 	virtual void OnTiltChanged(int32 Direction) override;
 
 	/** -1 = left, 0 = none, 1 = right */
-	UFUNCTION(BlueprintCallable, Category = "Tilt")
-	void SetTiltDirection(int32 Direction);
-
 	UFUNCTION(BlueprintPure, Category = "Tilt")
 	int32 GetTiltDirection() const { return TiltDirection; }
 

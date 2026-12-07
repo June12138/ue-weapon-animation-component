@@ -14,7 +14,7 @@ class UWeaponAnimDefinition;
 
 /** Runtime animators of one pose, parallel to FWeaponPoseEntry::Animators */
 USTRUCT()
-struct FWeaponPoseRuntime
+struct WEAPONANIMPLUGIN_API FWeaponPoseRuntime
 {
 	GENERATED_BODY()
 
@@ -55,32 +55,29 @@ public:
 	UPROPERTY(EditAnywhere, Category = "WeaponAnim")
 	TArray<FWeaponPoseEntry> Poses;
 
-private:
-	/** Animators instantiated from the params, one list per pose (same order as Poses) */
-	UPROPERTY()
-	TArray<FWeaponPoseRuntime> RuntimePoses;
+	// --- lifecycle ---
 
-	// pose transition (indices into Poses, INDEX_NONE = none)
-	int32 ActivePoseIndex = INDEX_NONE;
-	int32 TargetPoseIndex = INDEX_NONE;
-	/** 0 = fully ActivePose, 1 = fully TargetPose */
-	float PoseTransitionAlpha = 1.f;
-	bool bIsTransitioning = false;
-	float PoseTransitionRate = 1.f;
-	void TransitPose(float DeltaTime);
-	static FTransform BlendTransforms(const FTransform& From, const FTransform& To, float Alpha);
-	int32 FindPoseIndex(FName PoseName) const;
-	/** Evaluates one pose entry, chaining its animators (earlier = outer) */
-	FTransform EvaluatePose(int32 PoseIndex);
-	/** Instantiates RuntimePoses from the params in Poses and validates them */
-	void BuildRuntimeAnimators();
-public:
 	/**
 	 * Copies the poses out of AnimDefinition (when set) and rebuilds the runtime animators.
-	 * Must be called again after Poses / the params are changed at runtime.
+	 * Must be called again after Poses / the params are changed at runtime. The pose the
+	 * component is currently on is preserved by name when the new list still contains it.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
 	void LoadAnimDefinition();
+
+	/**
+	 * Clears every animator's runtime state (recoil kick, bob phase, jump phase, smoothed
+	 * offsets) without rebuilding the animators. Use on respawn / reload; use
+	 * LoadAnimDefinition when the pose list itself changed.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
+	void ResetAnimatorStates();
+
+	/** False until BeginPlay / LoadAnimDefinition has built the runtime animators */
+	UFUNCTION(BlueprintPure, Category = "WeaponAnim")
+	bool IsInitialized() const { return bAnimatorsBuilt; }
+
+	// --- pose selection ---
 
 	/**
 	 * Switch to the target pose
@@ -89,13 +86,39 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
 	void SetTargetPose(FName PoseName, float TransitionTime = 1.f);
 
-private:
-	// evaluation and output
-	FWeaponAnimEvalSpec EvalSpec;
-	void CollectInput();
-public:
+	/**
+	 * Evaluates every pose exactly once and caches the results.
+	 *
+	 * The component calls this from its tick. Call it yourself only when you need a pose output
+	 * outside the tick (editor preview, debugging), and never twice in the same frame: evaluating
+	 * a pose twice advances its stateful animators (bob phase, recoil kick) at double speed.
+	 */
+	void EvaluateAllPoses();
+
+	/** Output of one pose from the last EvaluateAllPoses call; identity for an invalid index */
+	FTransform GetPoseOutput(int32 PoseIndex) const;
+
+	// --- output ---
+
+	/** Final transform for this frame: the blend between the transition source and the target pose */
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = "WeaponAnim")
 	FTransform OutputTransform;
+
+	/**
+	 * Camera roll (degrees) requested by the tilt animators of the blended poses, for a camera
+	 * consumer to apply. Note that the tilt animators also roll the weapon itself, so a camera
+	 * consumer should apply one or the other rather than stacking both.
+	 */
+	UFUNCTION(BlueprintPure, Category = "WeaponAnim|Output")
+	float GetCameraRoll() const;
+
+	/** Recoil offset (kick + progressive) of the blended poses, for sight alignment / camera use */
+	UFUNCTION(BlueprintPure, Category = "WeaponAnim|Output")
+	FVector GetRecoilOffset() const;
+
+	/** Recoil rotation (kick + progressive) of the blended poses */
+	UFUNCTION(BlueprintPure, Category = "WeaponAnim|Output")
+	FRotator GetRecoilRotation() const;
 
 	// --- gameplay events, broadcast to every animator of every pose ---
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
@@ -110,7 +133,58 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
 	void SetTilt(int32 Direction);
 
+	// --- anchors ---
+	/**
+	 * Named pivot points in rest weapon space. Per instance rather than per asset so the same
+	 * pose definition can be reused across weapons / attachment setups; the pose params only
+	 * store the anchor names.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchor")
+	TMap<FName, FVector> Anchors;
+	UFUNCTION(BlueprintCallable, Category = "Anchor")
+	FVector GetAnchorPosition(FName AnchorName) const;
+	UFUNCTION(BlueprintCallable, Category = "Anchor")
+	void SetAnchorPosition(FName AnchorName, FVector Position);
+
 private:
+	/** Animators instantiated from the params, one list per pose (same order as Poses) */
+	UPROPERTY()
+	TArray<FWeaponPoseRuntime> RuntimePoses;
+
+	/** Output of every pose for the current frame, filled by EvaluateAllPoses */
+	TArray<FTransform> PoseOutputs;
+
+	bool bAnimatorsBuilt = false;
+	bool bWarnedNotInitialized = false;
+
+	// pose transition (indices into Poses, INDEX_NONE = none)
+	int32 ActivePoseIndex = INDEX_NONE;
+	int32 TargetPoseIndex = INDEX_NONE;
+	/** 0 = fully TransitionFromTransform, 1 = fully TargetPose */
+	float PoseTransitionAlpha = 1.f;
+	bool bIsTransitioning = false;
+	float PoseTransitionRate = 1.f;
+	/**
+	 * Output frozen when the current transition started. Blending from a snapshot instead of the
+	 * live output of ActivePoseIndex is what makes switching again mid-transition seamless.
+	 */
+	FTransform TransitionFromTransform = FTransform::Identity;
+	void TransitPose(float DeltaTime);
+	static FTransform BlendTransforms(const FTransform& From, const FTransform& To, float Alpha);
+	int32 FindPoseIndex(FName PoseName) const;
+	/** Evaluates one pose entry, chaining its animators (earlier = outer) */
+	FTransform EvaluatePose(int32 PoseIndex);
+	/** Instantiates RuntimePoses from the params in Poses and validates them */
+	void BuildRuntimeAnimators();
+	/** Warns once when an event arrives before the animators exist, and reports whether to proceed */
+	bool EnsureInitialized(const TCHAR* Context);
+
+	// evaluation and output
+	FWeaponAnimEvalSpec EvalSpec;
+	void CollectInput(float DeltaTime);
+	/** Shared accumulated time; double so a long session does not lose precision */
+	double ElapsedTime = 0.0;
+
 	// input tracking
 	bool bHasLastControlRotation = false;
 	FRotator LastControlRotation = FRotator::ZeroRotator;
@@ -126,12 +200,9 @@ private:
 
 	/** Visits every runtime animator and caches the capability interfaces it implements */
 	void RebuildAnimatorCaches();
-public:
-	// anchors
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchor")
-	TMap<FName, FVector> Anchors;
-	UFUNCTION(BlueprintCallable, Category = "Anchor")
-	FVector GetAnchorPosition(FName AnchorName) const;
-	UFUNCTION(BlueprintCallable, Category = "Anchor")
-	void SetAnchorPosition(FName AnchorName, FVector Position);
+
+	// side-effect channel queries, per pose
+	float GetPoseCameraRoll(int32 PoseIndex) const;
+	FVector GetPoseRecoilOffset(int32 PoseIndex) const;
+	FRotator GetPoseRecoilRotation(int32 PoseIndex) const;
 };

@@ -8,7 +8,7 @@
 
 /** Bob parameters (ported from UCPP_WeaponAnimComponent_OLD) */
 USTRUCT(BlueprintType)
-struct FWeaponBobStruct
+struct WEAPONANIMPLUGIN_API FWeaponBobStruct
 {
 	GENERATED_BODY()
 
@@ -25,10 +25,10 @@ struct FWeaponBobStruct
 	float BobPitch = 3.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bob")
-	float BobYaw = 3.f;
+	float BobYaw = 0.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bob")
-	float BobNoiseFrequencyMultiplier = 2.f;
+	float BobNoiseFrequencyMultiplier = 1.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bob")
 	float BobNoiseLongitude = 0.5f;
@@ -69,7 +69,9 @@ struct WEAPONANIMPLUGIN_API FWeaponBobParams : public FWeaponAnimatorParamsBase
  * standing still gives the idle profile, moving gives the move profile, and anything in
  * between interpolates the parameters.
  *
- * Phase comes from the shared Spec.Time, so every pose stays in sync.
+ * The phase is integrated from Spec.DeltaTime, so it stays continuous while the blended
+ * frequency changes. Every pose therefore runs its own phase: two poses with different
+ * frequencies can never be in phase anyway, and blending their outputs is unaffected.
  */
 UCLASS()
 class WEAPONANIMPLUGIN_API UWeaponAnimator_Bob : public UWeaponAnimatorBase
@@ -78,6 +80,7 @@ class WEAPONANIMPLUGIN_API UWeaponAnimator_Bob : public UWeaponAnimatorBase
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+	virtual void ResetState() override;
 
 protected:
 	UPROPERTY()
@@ -87,4 +90,13 @@ protected:
 	float BlendAlpha = 0.f;
 	FVector CurrentBobOffset = FVector::ZeroVector;
 	FRotator CurrentBobRotation = FRotator::ZeroRotator;
+
+	/**
+	 * Accumulated phases. The phase must be integrated over time instead of computed as
+	 * Time * Frequency: the frequency is blended between the idle and move profiles, so
+	 * Time * Frequency would shift the whole waveform by Time * dFrequency and turn the bob into
+	 * noise every time the player starts or stops moving.
+	 */
+	float BobPhase = 0.f;
+	float NoisePhase = 0.f;
 };

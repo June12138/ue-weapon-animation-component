@@ -25,11 +25,6 @@ void UWeaponAnimator_Tilt::OnTiltChanged(int32 Direction)
 	TiltDirection = FMath::Clamp(Direction, -1, 1);
 }
 
-void UWeaponAnimator_Tilt::SetTiltDirection(int32 Direction)
-{
-	OnTiltChanged(Direction);
-}
-
 FTransform UWeaponAnimator_Tilt::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	const float Alpha = ComputeInterpAlpha(Spec.DeltaTime, Params.TiltInterpolationRate);
@@ -58,4 +53,13 @@ FTransform UWeaponAnimator_Tilt::Evaluate(const FWeaponAnimEvalSpec& Spec)
 
 	Output = FTransform(FRotator(0.f, 0.f, CurrentTiltRoll), CurrentTiltOffset, FVector::OneVector);
 	return Super::Evaluate(Spec);
+}
+
+void UWeaponAnimator_Tilt::ResetState()
+{
+	Super::ResetState();
+
+	TiltDirection = 0;
+	CurrentTiltOffset = FVector::ZeroVector;
+	CurrentTiltRoll = 0.f;
 }

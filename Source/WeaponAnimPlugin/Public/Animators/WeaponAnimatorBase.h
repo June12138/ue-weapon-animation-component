@@ -24,8 +24,11 @@
  * Events are NOT declared here. An animator that reacts to something implements the matching
  * capability interface instead (see WeaponAnimatorInterfaces.h), so this base stays limited to
  * what every animator actually shares: evaluation and the transform it produces.
+ *
+ * Not EditInlineNew / DefaultToInstanced: animators are created with NewObject and held in a
+ * plain TArray<TObjectPtr<>>, they are never inlined into a property.
  */
-UCLASS(EditInlineNew, DefaultToInstanced, Blueprintable)
+UCLASS(Abstract, Blueprintable)
 class WEAPONANIMPLUGIN_API UWeaponAnimatorBase : public UObject
 {
 	GENERATED_BODY()
@@ -41,13 +44,23 @@ public:
 	UFUNCTION(BlueprintCallable)
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec);
 
+	/**
+	 * Clears this animator's runtime state (kick, phase, smoothed offsets) and leaves the params
+	 * alone. Called by UWeaponAnimComponent::ResetAnimatorStates on respawn / reload.
+	 * Subclasses override and must call Super::ResetState.
+	 */
+	virtual void ResetState();
+
 protected:
 	/** Resolved from the params at Init; used by Evaluate for the anchor correction */
 	FName AnchorName;
 
 	/**
-	 * Frame-rate independent ease-out alpha shared by all ported legacy effects.
-	 * Same curve as UCPP_WeaponAnimComponent_OLD::SqrtAlpha: 1 - (1 - dt * Rate)^2.
+	 * Ease-out alpha shared by all ported legacy effects: 1 - (1 - dt * Rate)^2.
+	 *
+	 * Not frame-rate independent in the strict sense: compounding it once per frame approximates
+	 * exp(-2 * Rate * t) while dt * Rate stays small, and it snaps straight to 1 once dt * Rate
+	 * reaches 1. It is kept as-is so the legacy tuning carries over unchanged.
 	 */
 	static float ComputeInterpAlpha(float DeltaTime, float Rate);
 

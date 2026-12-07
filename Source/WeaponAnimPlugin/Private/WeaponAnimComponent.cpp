@@ -4,17 +4,24 @@
 #include "WeaponAnimComponent.h"
 
 #include "Animators/WeaponAnimatorBase.h"
-#include "Engine/World.h"
+#include "Animators/WeaponAnimator_Recoil.h"
+#include "Animators/WeaponAnimator_Tilt.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
-#include "GameFramework/PlayerController.h"
 #include "StructUtils/InstancedStruct.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimComponent, Log, All);
 
 namespace
 {
+	/**
+	 * Frame rate the per-frame aim rotation delta is normalized to. The effect tuning (sway
+	 * multipliers and clamps) was authored against raw per-frame deltas at 60 Hz; rescaling to
+	 * this reference keeps that tuning valid at any real frame rate.
+	 */
+	constexpr float ReferenceFrameRate = 60.f;
+
 	/** Visits every runtime animator of every pose (null entries skipped) */
 	template <typename FuncType>
 	void ForEachAnimator(const TArray<FWeaponPoseRuntime>& RuntimePoses, FuncType&& Func)
@@ -58,9 +65,11 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 {
 	RuntimePoses.Reset();
 	RuntimePoses.SetNum(Poses.Num());
+	PoseOutputs.Init(FTransform::Identity, Poses.Num());
 
 	// Every pose needs animators and a unique, non-empty name
 	TSet<FName> PoseNames;
+	TSet<FName> MissingAnchors;
 
 	for (int32 PoseIndex = 0; PoseIndex < Poses.Num(); ++PoseIndex)
 	{
@@ -96,6 +105,14 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 				continue;
 			}
 
+			// Anchors are resolved by name on every evaluation and an unknown name silently
+			// degrades to "rotate about the origin", so collect the typos here and report them
+			// once instead of paying for a warning every frame
+			if (!ParamsBase->AnchorName.IsNone() && !Anchors.Contains(ParamsBase->AnchorName))
+			{
+				MissingAnchors.Add(ParamsBase->AnchorName);
+			}
+
 			UClass* AnimatorClass = ParamsBase->AssociatedAnimatorClass.Get();
 
 			if (!AnimatorClass)
@@ -124,12 +141,21 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 	TargetPoseIndex = ActivePoseIndex;
 	PoseTransitionAlpha = 1.f;
 	bIsTransitioning = false;
+	TransitionFromTransform = FTransform::Identity;
 
 	if (ActivePoseIndex == INDEX_NONE)
 	{
 		UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: no pose configured, output stays at identity"), *GetName());
 	}
 
+	for (const FName& MissingAnchor : MissingAnchors)
+	{
+		UE_LOG(LogWeaponAnimComponent, Warning,
+			TEXT("%s: anchor '%s' is referenced by a pose but is not in Anchors; those animators rotate about the origin"),
+			*GetName(), *MissingAnchor.ToString());
+	}
+
+	bAnimatorsBuilt = true;
 	RebuildAnimatorCaches();
 }
 
@@ -158,37 +184,67 @@ void UWeaponAnimComponent::RebuildAnimatorCaches()
 	});
 }
 
-
-void UWeaponAnimComponent::CollectInput()
+bool UWeaponAnimComponent::EnsureInitialized(const TCHAR* Context)
 {
+	if (bAnimatorsBuilt)
+	{
+		return true;
+	}
+
+	// Broadcasting into an empty cache silently drops the event, which is easy to miss when the
+	// caller runs before this component's BeginPlay
+	if (!bWarnedNotInitialized)
+	{
+		UE_LOG(LogWeaponAnimComponent, Warning,
+			TEXT("%s: %s was called before the animators were built (BeginPlay / LoadAnimDefinition); the event is dropped"),
+			*GetName(), Context);
+		bWarnedNotInitialized = true;
+	}
+	return false;
+}
+
+
+void UWeaponAnimComponent::CollectInput(float DeltaTime)
+{
+	// Zero everything first: an owner without a controller, or one that is not a Character, must
+	// not keep the previous frame's values
+	EvalSpec.InputVector = FVector::ZeroVector;
+	EvalSpec.ControlRotationDelta = FRotator::ZeroRotator;
+
 	APawn* OwnerPawn = Cast<APawn>(GetOwner());
 	if (!OwnerPawn && GetOwner())
 	{
 		OwnerPawn = Cast<APawn>(GetOwner()->GetInstigator());
 	}
 
-	if (const APlayerController* PlayerController = OwnerPawn ? Cast<APlayerController>(OwnerPawn->GetController()) : nullptr)
+	// GetBaseAimRotation() is the controller rotation for a controlled pawn and the actor
+	// rotation otherwise, so this works for AI and simulated pawns too
+	const FRotator AimRotation = OwnerPawn ? OwnerPawn->GetBaseAimRotation() : FRotator::ZeroRotator;
+
+	if (OwnerPawn)
 	{
-		const FRotator ControlRotation = PlayerController->GetControlRotation();
-		EvalSpec.ControlRotation = ControlRotation;
 		EvalSpec.ControlRotationDelta = bHasLastControlRotation
-			? (ControlRotation - LastControlRotation).GetNormalized()
+			? (AimRotation - LastControlRotation).GetNormalized()
 			: FRotator::ZeroRotator;
-		LastControlRotation = ControlRotation;
+		LastControlRotation = AimRotation;
 		bHasLastControlRotation = true;
-	}
-	else
-	{
-		EvalSpec.ControlRotationDelta = FRotator::ZeroRotator;
 	}
 
 	if (const ACharacter* OwnerCharacter = Cast<ACharacter>(GetOwner()))
 	{
 		if (const UCharacterMovementComponent* MovementComponent = OwnerCharacter->GetCharacterMovement())
 		{
-			EvalSpec.InputVector = MovementComponent->GetLastInputVector();
+			// GetLastInputVector() is in world space, while the animators expect X = forward,
+			// Y = right in aim space; without this conversion the weapon leans along world axes
+			// and only looks right while the character faces +X
+			EvalSpec.InputVector = FRotator(0.f, AimRotation.Yaw, 0.f)
+				.UnrotateVector(MovementComponent->GetLastInputVector());
 		}
 	}
+
+	// A raw per-frame delta shrinks as the frame rate rises, so rescale it to the reference frame
+	// rate the effect tuning was authored at
+	EvalSpec.ControlRotationDelta *= ReferenceFrameRate * FMath::Max(DeltaTime, KINDA_SMALL_NUMBER);
 }
 
 int32 UWeaponAnimComponent::FindPoseIndex(FName PoseName) const
@@ -224,6 +280,23 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 	return Output;
 }
 
+void UWeaponAnimComponent::EvaluateAllPoses()
+{
+	// RuntimePoses and PoseOutputs are always sized together in BuildRuntimeAnimators; iterating
+	// the outputs keeps the indexing in bounds even if that ever drifts
+	EvalSpec.AnimComponent = this;
+
+	for (int32 PoseIndex = 0; PoseIndex < PoseOutputs.Num(); ++PoseIndex)
+	{
+		PoseOutputs[PoseIndex] = EvaluatePose(PoseIndex);
+	}
+}
+
+FTransform UWeaponAnimComponent::GetPoseOutput(int32 PoseIndex) const
+{
+	return PoseOutputs.IsValidIndex(PoseIndex) ? PoseOutputs[PoseIndex] : FTransform::Identity;
+}
+
 
 // Called every frame
 void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
@@ -231,26 +304,17 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	const UWorld* World = GetWorld();
 	EvalSpec.DeltaTime = DeltaTime;
-	EvalSpec.Time = World ? static_cast<float>(World->GetTimeSeconds()) : EvalSpec.Time + DeltaTime;
-	EvalSpec.AnimComponent = this;
+	ElapsedTime += static_cast<double>(DeltaTime);
+	EvalSpec.Time = static_cast<float>(ElapsedTime);
 
-	CollectInput();
+	CollectInput(DeltaTime);
 
-	// 1. Evaluate each pose once per frame: evaluating twice when Active == Target would advance
-	//    the animators' internal state at double speed
-	FTransform ActiveTransform = FTransform::Identity;
-	if (RuntimePoses.IsValidIndex(ActivePoseIndex))
-	{
-		ActiveTransform = EvaluatePose(ActivePoseIndex);
-	}
-
-	FTransform TargetTransform = ActiveTransform;
-	if (TargetPoseIndex != ActivePoseIndex && RuntimePoses.IsValidIndex(TargetPoseIndex))
-	{
-		TargetTransform = EvaluatePose(TargetPoseIndex);
-	}
+	// 1. Evaluate every pose exactly once per frame. Keeping all of them warm means switching
+	//    poses never pops and that events reach animators which actually integrate them; a pose
+	//    evaluated only while it is blended would freeze its recoil / bob state and then replay
+	//    a stale kick the moment it becomes active again.
+	EvaluateAllPoses();
 
 	// 2. Advance the transition
 	if (bIsTransitioning)
@@ -258,9 +322,9 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		TransitPose(DeltaTime);
 	}
 
-	// 3. Blend: the source is always the live output of the active pose
-	// TODO: interrupting a transition restarts from the stale active pose (pending detailed design)
-	OutputTransform = BlendTransforms(ActiveTransform, TargetTransform, PoseTransitionAlpha);
+	// 3. Blend from the transform frozen when the transition started, so switching again
+	//    mid-transition continues from what is on screen instead of jumping back
+	OutputTransform = BlendTransforms(TransitionFromTransform, GetPoseOutput(TargetPoseIndex), PoseTransitionAlpha);
 }
 
 void UWeaponAnimComponent::TransitPose(float DeltaTime)
@@ -297,6 +361,10 @@ FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const F
 
 void UWeaponAnimComponent::LoadAnimDefinition()
 {
+	// Remember the pose we are on before the pose list is replaced, so a reload (weapon swap,
+	// runtime retune) does not silently drop the player back to pose 0
+	const FName PreviousPoseName = Poses.IsValidIndex(ActivePoseIndex) ? Poses[ActivePoseIndex].PoseName : NAME_None;
+
 	// The asset is a pure data template: poses are plain structs, so this is a value copy (the
 	// TInstancedStruct entries copy their params struct). No UObject deep copy is involved.
 	if (AnimDefinition)
@@ -305,6 +373,30 @@ void UWeaponAnimComponent::LoadAnimDefinition()
 	}
 
 	BuildRuntimeAnimators();
+
+	if (!PreviousPoseName.IsNone())
+	{
+		if (const int32 RestoredIndex = FindPoseIndex(PreviousPoseName); RestoredIndex != INDEX_NONE)
+		{
+			ActivePoseIndex = RestoredIndex;
+			TargetPoseIndex = RestoredIndex;
+			PoseTransitionAlpha = 1.f;
+			bIsTransitioning = false;
+			TransitionFromTransform = FTransform::Identity;
+		}
+	}
+}
+
+void UWeaponAnimComponent::ResetAnimatorStates()
+{
+	ForEachAnimator(RuntimePoses, [](UWeaponAnimatorBase& Animator)
+	{
+		Animator.ResetState();
+	});
+
+	// TransitionFromTransform is left alone: while a transition is running it is the frozen blend
+	// source that is still on screen, and outside a transition alpha is 1 and it is unused
+	OutputTransform = FTransform::Identity;
 }
 
 void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
@@ -330,12 +422,16 @@ void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 		return;
 	}
 
-	// TODO: switching again mid-transition restarts from the active pose (pending detailed design)
-
+	// Freeze whatever is on screen as the new blend source. Because the source is a snapshot
+	// rather than the live output of ActivePoseIndex, switching again mid-transition continues
+	// from the current picture instead of jumping back to the pose the transition started from.
+	TransitionFromTransform = OutputTransform;
 	TargetPoseIndex = FoundIndex;
 	PoseTransitionAlpha = 0.f;
 
-	if (TransitionTime <= KINDA_SMALL_NUMBER)
+	// Written as !(x > eps) so a NaN duration is treated as an instant switch instead of poisoning
+	// the alpha for the rest of the session
+	if (!(TransitionTime > KINDA_SMALL_NUMBER))
 	{
 		// Instant switch
 		ActivePoseIndex = TargetPoseIndex;
@@ -350,6 +446,11 @@ void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 
 void UWeaponAnimComponent::Fire()
 {
+	if (!EnsureInitialized(TEXT("Fire")))
+	{
+		return;
+	}
+
 	for (IWeaponFireAnimator* Animator : FireAnimators)
 	{
 		Animator->OnFire();
@@ -358,6 +459,11 @@ void UWeaponAnimComponent::Fire()
 
 void UWeaponAnimComponent::JumpStart()
 {
+	if (!EnsureInitialized(TEXT("JumpStart")))
+	{
+		return;
+	}
+
 	for (IWeaponJumpAnimator* Animator : JumpAnimators)
 	{
 		Animator->OnJumpStart();
@@ -366,6 +472,11 @@ void UWeaponAnimComponent::JumpStart()
 
 void UWeaponAnimComponent::JumpMidAir()
 {
+	if (!EnsureInitialized(TEXT("JumpMidAir")))
+	{
+		return;
+	}
+
 	for (IWeaponJumpAnimator* Animator : JumpAnimators)
 	{
 		Animator->OnJumpMidAir();
@@ -374,6 +485,11 @@ void UWeaponAnimComponent::JumpMidAir()
 
 void UWeaponAnimComponent::JumpEnd()
 {
+	if (!EnsureInitialized(TEXT("JumpEnd")))
+	{
+		return;
+	}
+
 	for (IWeaponJumpAnimator* Animator : JumpAnimators)
 	{
 		Animator->OnJumpEnd();
@@ -382,11 +498,88 @@ void UWeaponAnimComponent::JumpEnd()
 
 void UWeaponAnimComponent::SetTilt(int32 Direction)
 {
+	if (!EnsureInitialized(TEXT("SetTilt")))
+	{
+		return;
+	}
+
 	const int32 ClampedDirection = FMath::Clamp(Direction, -1, 1);
 	for (IWeaponTiltAnimator* Animator : TiltAnimators)
 	{
 		Animator->OnTiltChanged(ClampedDirection);
 	}
+}
+
+float UWeaponAnimComponent::GetPoseCameraRoll(int32 PoseIndex) const
+{
+	if (!RuntimePoses.IsValidIndex(PoseIndex))
+	{
+		return 0.f;
+	}
+
+	float Roll = 0.f;
+	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimePoses[PoseIndex].Animators)
+	{
+		if (const UWeaponAnimator_Tilt* Tilt = Cast<UWeaponAnimator_Tilt>(Animator))
+		{
+			Roll += Tilt->GetCurrentTiltRoll();
+		}
+	}
+	return Roll;
+}
+
+FVector UWeaponAnimComponent::GetPoseRecoilOffset(int32 PoseIndex) const
+{
+	if (!RuntimePoses.IsValidIndex(PoseIndex))
+	{
+		return FVector::ZeroVector;
+	}
+
+	FVector Offset = FVector::ZeroVector;
+	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimePoses[PoseIndex].Animators)
+	{
+		if (const UWeaponAnimator_Recoil* Recoil = Cast<UWeaponAnimator_Recoil>(Animator))
+		{
+			Offset += Recoil->GetCurrentRecoilOffset();
+		}
+	}
+	return Offset;
+}
+
+FRotator UWeaponAnimComponent::GetPoseRecoilRotation(int32 PoseIndex) const
+{
+	if (!RuntimePoses.IsValidIndex(PoseIndex))
+	{
+		return FRotator::ZeroRotator;
+	}
+
+	FRotator Rotation = FRotator::ZeroRotator;
+	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimePoses[PoseIndex].Animators)
+	{
+		if (const UWeaponAnimator_Recoil* Recoil = Cast<UWeaponAnimator_Recoil>(Animator))
+		{
+			Rotation += Recoil->GetCurrentRecoilRotation();
+		}
+	}
+	return Rotation;
+}
+
+float UWeaponAnimComponent::GetCameraRoll() const
+{
+	// Blended with the same alpha as the transform, so the side channel follows the pose blend.
+	// The "from" side is the live value of ActivePoseIndex rather than a frozen snapshot, so after
+	// an interrupted transition it approximates the transform blend instead of matching it exactly.
+	return FMath::Lerp(GetPoseCameraRoll(ActivePoseIndex), GetPoseCameraRoll(TargetPoseIndex), PoseTransitionAlpha);
+}
+
+FVector UWeaponAnimComponent::GetRecoilOffset() const
+{
+	return FMath::Lerp(GetPoseRecoilOffset(ActivePoseIndex), GetPoseRecoilOffset(TargetPoseIndex), PoseTransitionAlpha);
+}
+
+FRotator UWeaponAnimComponent::GetRecoilRotation() const
+{
+	return FMath::Lerp(GetPoseRecoilRotation(ActivePoseIndex), GetPoseRecoilRotation(TargetPoseIndex), PoseTransitionAlpha);
 }
 
 FVector UWeaponAnimComponent::GetAnchorPosition(FName AnchorName) const

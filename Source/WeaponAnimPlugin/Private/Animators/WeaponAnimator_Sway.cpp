@@ -38,3 +38,10 @@ FTransform UWeaponAnimator_Sway::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	Output = FTransform(CurrentSway, FVector::ZeroVector, FVector::OneVector);
 	return Super::Evaluate(Spec);
 }
+
+void UWeaponAnimator_Sway::ResetState()
+{
+	Super::ResetState();
+
+	CurrentSway = FRotator::ZeroRotator;
+}

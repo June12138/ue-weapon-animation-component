@@ -12,7 +12,9 @@ Unreal Engine 5.8 plugin (`LazarusProtocol` project). Module: `Source/WeaponAnim
 2. **Do not run builds** (UnrealBuildTool / editor) unless explicitly asked; hand the build off to the user.
 3. Tabs for indentation, Allman braces, keep the `// Fill out your copyright notice ...` banner on new files.
 4. Unreal prefixes (`U`/`A`/`F`/`E`) and PascalCase. `UWeaponAnimator_FixedDelta` is an intentional existing name — ask before renaming.
-5. Update `Docs/Design/WeaponAnimator.md` **and** `Docs/Tech/WeaponAnimator技术方案.md` in the same change whenever an architectural invariant below moves. Docs are Chinese, code is English.
+5. **Every `USTRUCT` / `UCLASS` in a `Public/` header needs `WEAPONANIMPLUGIN_API`.** Without it, another module that references `StaticStruct()` (a UPROPERTY of that type, a BP variable, `TInstancedStruct::Make<T>`) fails to link. `CoreUObject` / `Engine` are public dependencies in `Build.cs` for the same reason.
+6. **Default values have exactly one owner.** Profile structs (`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponRecoilStruct`) carry their defaults in their member initializers; a params constructor only overrides what genuinely differs per profile. Never set the same field in both places.
+7. Update `Docs/Design/WeaponAnimator.md` **and** `Docs/Tech/WeaponAnimator技术方案.md` in the same change whenever an architectural invariant below moves. Docs are Chinese, code is English.
 
 ---
 
@@ -20,7 +22,7 @@ Unreal Engine 5.8 plugin (`LazarusProtocol` project). Module: `Source/WeaponAnim
 
 Design source of truth: `Docs/Design/WeaponAnimator.md`.
 
-- Hierarchy: `UWeaponAnimComponent` → `Poses` (`TArray<FWeaponPoseEntry>`, a struct) → `Animators` (`Instanced TArray<TObjectPtr<UWeaponAnimatorBase>>`). There is no pose UObject.
+- Hierarchy: `UWeaponAnimComponent` → `Poses` (`TArray<FWeaponPoseEntry>`, a struct) → `Animators` (`TArray<TInstancedStruct<FWeaponAnimatorParamsBase>>`). The runtime animators live in a parallel `RuntimePoses` array, built by `NewObject` + `Init`. There is no pose UObject.
 - **A pose is just `PoseName` + `Animators`.** No `Base` / `BaseRotation` / `Pivot`, no root/`bIsRoot` flag. Index 0 of a pose's animator array is the base by convention.
 - **Composition is chained, not additive:** `Output = Animator->Evaluate(Spec) * Output`, so earlier elements are the outer/parent transforms and index 0 ends up as the final parent. Order is semantic — do not treat it as commutative.
 - **The transform math lives in `UWeaponAnimatorBase::Evaluate`.** Subclasses write their local transform into `Output` and must call `Super::Evaluate(Spec)`; the base applies the anchor pivot correction.
@@ -28,9 +30,10 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
   - `L + (Q·A - A)` is wrong (anchor drifts, weapon snaps the other way).
   - `A + Q·(L - A)` is wrong for base animators (their own offset would orbit the origin).
 - **Rigid transforms only:** force `Scale3D` to 1; `Delta`/`Output` scale is ignored.
-- **Each pose is evaluated at most once per frame.** Evaluating the same pose twice advances stateful animators (bob/sway) at double speed.
+- **Every pose is evaluated exactly once per frame, and every pose is evaluated every frame.** All poses stay warm (recoil / bob / jump state keeps integrating), so switching never pops and events reach animators that actually integrate them. Evaluating a pose twice advances stateful animators at double speed; evaluating it only while it is blended freezes its state and replays a stale kick on activation.
 - **Blend the final transform only:** `FMath::Lerp` + `FQuat::Slerp` (see `UWeaponAnimComponent::BlendTransforms`). Do not use `FTransform::BlendWith` — it uses `FastLerp` and also interpolates scale.
-- **`Instanced` must be written on the property**, not just `DefaultToInstanced` on the class (`FWeaponPoseEntry::Animators`). Class flags alone do not give the details panel inline creation nor `DuplicateObject` subobject duplication. UHT only accepts `Instanced` on an object / array of objects / set of objects / map with object value — never use `TMap<FName, TArray<Animator>>`.
+- **Pose transitions blend from a frozen snapshot.** `SetTargetPose` freezes the current `OutputTransform` into `TransitionFromTransform` and blends from that, so switching again mid-transition continues from what is on screen instead of jumping back.
+- **`Instanced` is not needed any more.** Poses store `TInstancedStruct` params (pure data, value copy), so no `Instanced` / `DefaultToInstanced` / `EditInlineNew` anywhere. UHT only accepts `Instanced` on an object / array of objects / set of objects / map with object value — never use `TMap<FName, TArray<Animator>>`.
 - The component only outputs a transform. It must never hold or drive `WeaponRoot` / `Sight` / `CameraRoot`.
 
 ---
@@ -42,8 +45,8 @@ One file pair per effect under `Public/Animators` + `Private/Animators`, named `
 | Animator | Driven by |
 | --- | --- |
 | `FixedDelta` | static transform; first in the array = base |
-| `Recoil` | `OnFire` event + `RecoilCurve` |
-| `Bob` | every frame: `Spec.Time` + `Spec.InputVector`; `IdleProfile`/`MoveProfile` blended with the smoothed input magnitude as alpha |
+| `Recoil` | `OnFire` event + `RecoilCurve` (kick); the progressive part builds for `RecoilAnimTime` after every shot, curve or not |
+| `Bob` | every frame: `Spec.DeltaTime` + `Spec.InputVector`; `IdleProfile`/`MoveProfile` blended with the smoothed input magnitude as alpha |
 | `Sway` | `Spec.ControlRotationDelta` |
 | `MovementOffset` | `Spec.InputVector` |
 | `Jump` | `OnJumpStart` / `OnJumpMidAir` / `OnJumpEnd` |
@@ -53,27 +56,36 @@ Config structs live in the header of the animator that uses them (no separate `*
 
 Each animator owns exactly one config (+ its own runtime state). Never reintroduce `TMap<FName, Config>` + `SetXxx(Name)` runtime switching: stance/ADS variants are **separate poses**, and continuous variation (idle vs moving, amplitude) is **interpolated from the input inside the animator**.
 
-`FWeaponAnimEvalSpec` stays minimal: `Time`, `DeltaTime`, `ControlRotation`, `ControlRotationDelta`, `InputVector`, `AnimComponent`. Do not add state-like fields (aiming flags, stance, speed) — that is pose data, or something the animator derives itself.
+`FWeaponAnimEvalSpec` stays minimal: `Time`, `DeltaTime`, `ControlRotationDelta`, `InputVector`, `AnimComponent`. Do not add state-like fields (aiming flags, stance, speed) — that is pose data, or something the animator derives itself.
+
+**Input space:** `InputVector` is in **aim space** (X = forward, Y = right). The component unrotates the CMC's world-space `GetLastInputVector()` by the aim yaw; never feed a world-space vector straight into an animator. `ControlRotationDelta` is already rescaled to a 60 Hz reference frame, so effect amplitude does not depend on the real frame rate — do not divide it by `DeltaTime` again.
+
+**Phase:** phase-continuous effects must integrate their own phase from `DeltaTime` (see `UWeaponAnimator_Bob`). Never compute `Time * Frequency` when the frequency can change — the blended frequency would shift the whole waveform by `Time * dFrequency` and turn the effect into noise.
+
+**Runtime state:** every animator overrides `ResetState()`; the component exposes `ResetAnimatorStates()` (respawn / reload, keeps the animators) and `LoadAnimDefinition()` (rebuilds them, keeps the current pose by name).
 
 Event entry points live on `UWeaponAnimComponent` (`Fire`, `JumpStart`, `JumpMidAir`, `JumpEnd`, `SetTilt`) and are broadcast through the base-class event hooks. Pose switching is not an event: it is `SetTargetPose`. New effects should follow the same pattern: write `Output` in `Evaluate`, call `Super::Evaluate(Spec)` last, and add an event hook on the base class if the effect needs one.
 
+---
+
 ## Deferred / known gaps
 
-- Interrupting a pose transition restarts from `ActivePose` and pops (`TODO` in `SetTargetPose` / `TickComponent`); detailed design pending.
 - `FWeaponAnimEvalSpec` carries `AnimComponent` so animators can resolve anchors — a layering inversion. Plan: cache resolved anchors on load.
-- `LoadAnimDefinition` is empty: DA template + `DuplicateObject` deep copy + `Instanced` verify still to implement.
-- **Only `ActivePose` / `TargetPose` are evaluated per frame.** Poses that are not active keep frozen animator state (recoil/bob phase), so switching to them pops. "Evaluate every pose" is not implemented yet.
-- Animators hold their own runtime state (base `Output` + per-effect fields), so **a pose must be evaluated at most once per frame**; the component dedupes `ActivePose == TargetPose`.
-- Recoil camera shake / force feedback have no channel (animators only produce transforms). Tilt's camera roll is exposed via `GetCurrentTiltRoll()` instead.
+- Recoil camera shake / force feedback have no channel (animators only produce transforms). The query side is done: `UWeaponAnimComponent::GetCameraRoll()` / `GetRecoilOffset()` / `GetRecoilRotation()` forward to the tilt / recoil animators of the blended poses. Playing a shake still needs a component-level hook.
+- Tilt applies its roll to the weapon transform **and** exposes it through `GetCameraRoll()`. A camera consumer must apply one or the other, not both.
 - ADS is pose switching only; there is no ADS state in the eval spec and no `ADSCorrection` equivalent yet.
-- `UWeaponAnimator_Bob` currently interpolates the profile frequency as well. The phase is `Time * Frequency`, so this makes the waveform shift/pop; the blending scheme is still being decided.
-- `ADSCorrection` (sight position compensation) is not implemented: it needs the composed pose output, so it must run after pose evaluation + blending, not as an animator.
+- `ADSCorrection` (sight position compensation) is not implemented: it needs the composed pose output, so it must run after pose evaluation + blending, not as an animator. A chained animator at index 0 is evaluated *first* and therefore cannot see the composed result — this needs a post-chain hook on the component.
 - Anchors only cover rotation. The old `ADSCorrection` (sight position compensation) needs a dedicated `ADSAlignAnimator`.
+- **No editor preview:** animators are only built in `BeginPlay` / `LoadAnimDefinition` and the component does not tick in editor, so tuning curves requires PIE. `OnConstruction` build + `bTickInEditor` is the next big usability item.
+- **No content assets yet:** `Content/` has no `UWeaponAnimDefinition` and `BP_WeaponAnimComponent` still derives from the old component, so the new system has not been exercised in editor / PIE.
+- The `CPP_WeaponAnimComponent` → `CPP_WeaponAnimComponent_OLD` rename has no `CoreRedirects` entry; existing assets referencing the old class name need manual migration.
+- `LazarusProtocolCharacter.h` still carries a dead `class UCPP_WeaponAnimComponent;` forward declaration and includes `CPP_WeaponAnimComponent_OLD.h`.
 
 ---
 
 ## Verification
 
-- Algebraic checks are listed in `Docs/Tech/WeaponAnimator技术方案.md` §5.4; they need no engine scene.
+- **Manual testing only for now** — no automation tests in this module.
+- The algebraic checks that need no engine scene are listed in `Docs/Tech/WeaponAnimator技术方案.md` §5.4. When touching the composition math (anchor correction, chain order, blend), work through them by hand; they are cheap to verify with a scratch actor and a printed transform.
 - Manual build command (only when the user asks):
   `"<UE>/Engine/Build/BatchFiles/Build.bat" LazarusProtocolEditor Win64 Development -Project="D:/GitRepos/lazarus-protocol/LazarusProtocol.uproject"`

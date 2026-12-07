@@ -8,7 +8,7 @@
 
 /** Sway parameters (ported from UCPP_WeaponAnimComponent_OLD) */
 USTRUCT(BlueprintType)
-struct FWeaponSwayStruct
+struct WEAPONANIMPLUGIN_API FWeaponSwayStruct
 {
 	GENERATED_BODY()
 
@@ -41,8 +41,11 @@ struct WEAPONANIMPLUGIN_API FWeaponSwayParams : public FWeaponAnimatorParamsBase
 };
 
 /**
- * Weapon sway: rotates against the controller rotation delta, clamped by the profile and
+ * Weapon sway: rotates against the aim rotation delta, clamped by the profile and
  * smoothed with an interp rate.
+ *
+ * Spec.ControlRotationDelta is already normalized to a 60 Hz reference frame, so the amplitude
+ * does not change with the real frame rate.
  *
  * The profile is this animator's own params; per-stance or ADS variants are separate poses.
  */
@@ -53,6 +56,7 @@ class WEAPONANIMPLUGIN_API UWeaponAnimator_Sway : public UWeaponAnimatorBase
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+	virtual void ResetState() override;
 
 protected:
 	UPROPERTY()

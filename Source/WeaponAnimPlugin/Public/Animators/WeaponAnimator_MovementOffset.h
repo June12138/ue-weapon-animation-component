@@ -28,6 +28,9 @@ struct WEAPONANIMPLUGIN_API FWeaponMovementOffsetParams : public FWeaponAnimator
  * Movement offset: leans the weapon against the movement intent and rolls it slightly with
  * the lateral input. Purely input driven; whether it should fade out while aiming is a pose
  * decision (the aiming pose simply uses a different / disabled instance).
+ *
+ * Spec.InputVector is in aim space (X = forward, Y = right), which is what the component
+ * converts the world space movement input into.
  */
 UCLASS()
 class WEAPONANIMPLUGIN_API UWeaponAnimator_MovementOffset : public UWeaponAnimatorBase
@@ -36,6 +39,7 @@ class WEAPONANIMPLUGIN_API UWeaponAnimator_MovementOffset : public UWeaponAnimat
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+	virtual void ResetState() override;
 
 protected:
 	UPROPERTY()

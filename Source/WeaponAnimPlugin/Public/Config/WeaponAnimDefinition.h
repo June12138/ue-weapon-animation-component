@@ -19,7 +19,7 @@
  * authored in the details panel only.
  */
 USTRUCT()
-struct FWeaponPoseEntry
+struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
 {
 	GENERATED_BODY()
 

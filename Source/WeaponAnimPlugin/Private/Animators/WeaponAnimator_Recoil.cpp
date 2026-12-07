@@ -13,15 +13,8 @@ FWeaponRecoilParams::FWeaponRecoilParams()
 	// 1:1 association, read back by the component when it builds the animator
 	AssociatedAnimatorClass = UWeaponAnimator_Recoil::StaticClass();
 
-	// Defaults ported from UCPP_WeaponAnimComponent_OLD
-	Recoil.RecoilOffset = FVector(-1.f, 0.f, 0.f);
-	Recoil.RecoilOffsetJitter = FVector(1.f, 1.f, 0.5f);
-	Recoil.RecoilRotationOffset = FVector(1.f, 0.f, 0.f);
-	Recoil.RecoilRotationOffsetJitter = FVector(1.f, 2.f, 1.f);
-	Recoil.RecoilGradualOffset = FVector(-3.f, 0.f, 3.f);
-	Recoil.RecoilGradualRotationOffset = FRotator(6.f, 0.f, 0.f);
-	Recoil.RecoilGradualOffsetInterpolationRate = 2.f;
-	Recoil.RecoilGradualOffsetRecoverRate = 5.f;
+	// The profile defaults live in FWeaponRecoilStruct's member initializers, so every field has
+	// exactly one owner.
 }
 
 void UWeaponAnimator_Recoil::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
@@ -36,6 +29,11 @@ void UWeaponAnimator_Recoil::Init(const TInstancedStruct<FWeaponAnimatorParamsBa
 
 void UWeaponAnimator_Recoil::OnFire()
 {
+	// The progressive part builds for RecoilAnimTime after every shot, whether or not a kick
+	// curve is configured: it is the "sustained fire pushes the gun away" term and should not
+	// depend on the kick being playable.
+	GradualAccumulateTime = FMath::Max(Params.RecoilAnimTime, 0.f);
+
 	if (!Params.RecoilCurve)
 	{
 		if (!bWarnedMissingCurve)
@@ -71,16 +69,29 @@ FTransform UWeaponAnimator_Recoil::Evaluate(const FWeaponAnimEvalSpec& Spec)
 		const FVector RotationVector = FMath::Lerp(FVector::ZeroVector, KickRotationTarget, Alpha);
 		RecoilRotation = FRotator(RotationVector.X, RotationVector.Y, RotationVector.Z);
 
-		// Progressive part keeps building during the kick, then recovers once it is over
-		const float GradualAlpha = ComputeInterpAlpha(DeltaTime, Params.Recoil.RecoilGradualOffsetInterpolationRate);
-		CurrentRecoilGradualOffset = FMath::Lerp(CurrentRecoilGradualOffset, Params.Recoil.RecoilGradualOffset, GradualAlpha);
-		CurrentRecoilGradualRotation = FMath::Lerp(CurrentRecoilGradualRotation, Params.Recoil.RecoilGradualRotationOffset, GradualAlpha);
-
 		if (CurrentRecoilTime >= Params.RecoilAnimTime)
 		{
 			bIsPlayingRecoil = false;
 			CurrentRecoilTime = 0.f;
 		}
+	}
+	else
+	{
+		// The kick has no explicit end state, so recover whatever the curve left behind. A curve
+		// that already returns to zero makes this a no-op.
+		const float RecoverAlpha = ComputeInterpAlpha(DeltaTime, Params.Recoil.RecoilGradualOffsetRecoverRate);
+		CurrentRecoilOffset = FMath::Lerp(CurrentRecoilOffset, FVector::ZeroVector, RecoverAlpha);
+		RecoilRotation = FMath::Lerp(RecoilRotation, FRotator::ZeroRotator, RecoverAlpha);
+	}
+
+	// Progressive part keeps building while the burst is ongoing, then recovers once it is over
+	GradualAccumulateTime = FMath::Max(GradualAccumulateTime - DeltaTime, 0.f);
+
+	if (GradualAccumulateTime > 0.f)
+	{
+		const float GradualAlpha = ComputeInterpAlpha(DeltaTime, Params.Recoil.RecoilGradualOffsetInterpolationRate);
+		CurrentRecoilGradualOffset = FMath::Lerp(CurrentRecoilGradualOffset, Params.Recoil.RecoilGradualOffset, GradualAlpha);
+		CurrentRecoilGradualRotation = FMath::Lerp(CurrentRecoilGradualRotation, Params.Recoil.RecoilGradualRotationOffset, GradualAlpha);
 	}
 	else
 	{
@@ -94,4 +105,19 @@ FTransform UWeaponAnimator_Recoil::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	Output.SetRotation((RecoilRotation + CurrentRecoilGradualRotation).Quaternion());
 
 	return Super::Evaluate(Spec);
+}
+
+void UWeaponAnimator_Recoil::ResetState()
+{
+	Super::ResetState();
+
+	KickTarget = FVector::ZeroVector;
+	KickRotationTarget = FVector::ZeroVector;
+	CurrentRecoilOffset = FVector::ZeroVector;
+	CurrentRecoilGradualOffset = FVector::ZeroVector;
+	RecoilRotation = FRotator::ZeroRotator;
+	CurrentRecoilGradualRotation = FRotator::ZeroRotator;
+	CurrentRecoilTime = 0.f;
+	GradualAccumulateTime = 0.f;
+	bIsPlayingRecoil = false;
 }

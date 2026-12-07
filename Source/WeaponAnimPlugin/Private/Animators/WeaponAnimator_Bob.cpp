@@ -10,15 +10,8 @@ FWeaponBobParams::FWeaponBobParams()
 	// 1:1 association, read back by the component when it builds the animator
 	AssociatedAnimatorClass = UWeaponAnimator_Bob::StaticClass();
 
-	// Defaults ported from UCPP_WeaponAnimComponent_OLD
-	IdleProfile.BobFrequencyMultiplier = 0.75f;
-	IdleProfile.BobLongitudeZ = 1.f;
-	IdleProfile.BobLongitudeY = 0.f;
-	IdleProfile.BobPitch = 3.f;
-	IdleProfile.BobYaw = 0.f;
-	IdleProfile.BobNoiseFrequencyMultiplier = 1.f;
-	IdleProfile.BobNoiseLongitude = 0.5f;
-
+	// The idle profile defaults live in FWeaponBobStruct's member initializers (a bare profile is
+	// "standing still"); only the move profile is set here, so every field has exactly one owner.
 	MoveProfile.BobFrequencyMultiplier = 4.f;
 	MoveProfile.BobLongitudeZ = 3.f;
 	MoveProfile.BobLongitudeY = 3.f;
@@ -63,21 +56,28 @@ FTransform UWeaponAnimator_Bob::Evaluate(const FWeaponAnimEvalSpec& Spec)
 
 	const FWeaponBobStruct Profile = BlendBobProfiles(Params.IdleProfile, Params.MoveProfile, BlendAlpha);
 
-	const float Time = Spec.Time;
-	const float Horizontal = FMath::Sin(Time * Profile.BobFrequencyMultiplier * 2.f + PI * 0.25f);
-	float Vertical = FMath::Sin(Time * Profile.BobFrequencyMultiplier);
+	// Integrate the phase instead of multiplying an absolute time by the blended frequency
+	BobPhase += Spec.DeltaTime * Profile.BobFrequencyMultiplier;
+	NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
+
+	// BobPhase is only ever fed to Sin(k * phase + c) with k = 1 or 2, so wrapping it at a whole
+	// multiple of 2 * PI is seamless and keeps the float precise over a long session
+	BobPhase = FMath::Fmod(BobPhase, 2.f * PI * 1024.f);
+
+	const float Horizontal = FMath::Sin(BobPhase * 2.f + PI * 0.25f);
+	float Vertical = FMath::Sin(BobPhase);
 
 	if (Vertical <= 0.f)
 	{
 		Vertical *= 0.25f;
 	}
 
-	const float Noise = FMath::PerlinNoise1D(Time * Profile.BobNoiseFrequencyMultiplier) * Profile.BobNoiseLongitude;
+	const float Noise = FMath::PerlinNoise1D(NoisePhase) * Profile.BobNoiseLongitude;
 
 	const float Z = Horizontal * Profile.BobLongitudeZ + Noise;
 	const float Y = Vertical * Profile.BobLongitudeY + Noise;
-	const float Yaw = FMath::Sin(Time * Profile.BobFrequencyMultiplier + PI * 0.25f) * Profile.BobYaw + Noise;
-	const float Pitch = FMath::Abs(FMath::Sin(Time * Profile.BobFrequencyMultiplier)) * Profile.BobPitch + Noise;
+	const float Yaw = FMath::Sin(BobPhase + PI * 0.25f) * Profile.BobYaw + Noise;
+	const float Pitch = FMath::Abs(FMath::Sin(BobPhase)) * Profile.BobPitch + Noise;
 
 	const FVector TargetOffset(0.f, Y, Z);
 	const FRotator TargetRotation(Pitch, Yaw, 0.f);
@@ -87,4 +87,15 @@ FTransform UWeaponAnimator_Bob::Evaluate(const FWeaponAnimEvalSpec& Spec)
 
 	Output = FTransform(CurrentBobRotation, CurrentBobOffset, FVector::OneVector);
 	return Super::Evaluate(Spec);
+}
+
+void UWeaponAnimator_Bob::ResetState()
+{
+	Super::ResetState();
+
+	BlendAlpha = 0.f;
+	CurrentBobOffset = FVector::ZeroVector;
+	CurrentBobRotation = FRotator::ZeroRotator;
+	BobPhase = 0.f;
+	NoisePhase = 0.f;
 }

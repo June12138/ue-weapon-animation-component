@@ -35,3 +35,11 @@ FTransform UWeaponAnimator_MovementOffset::Evaluate(const FWeaponAnimEvalSpec& S
 	Output = FTransform(FRotator(0.f, 0.f, CurrentMovementRotation), CurrentMovementOffset, FVector::OneVector);
 	return Super::Evaluate(Spec);
 }
+
+void UWeaponAnimator_MovementOffset::ResetState()
+{
+	Super::ResetState();
+
+	CurrentMovementOffset = FVector::ZeroVector;
+	CurrentMovementRotation = 0.f;
+}

@@ -4,7 +4,7 @@
 
 - 本组件**只输出位移和旋转**（一个 Transform），不持有、不驱动任何 `WeaponRoot` / `Sight` / `Camera` 等场景组件。
 - 输出的 Transform 交给外部的动画机、控制器或子类封装，由它们负责把结果应用到实际对象上。
-- 所有 Pose 常驻求值，组件维护当前 Pose 和目标 Pose，并在两者间 Blend 输出。
+- 所有 Pose **每帧各求值一次**（常驻），组件维护当前 Pose 和目标 Pose，并在两者间 Blend 输出。
 
 ---
 
@@ -18,11 +18,16 @@
 
 ```
 Component.Tick
-  ├─ 更新共享时间、收集输入（ControlRotation / 输入向量 / 速度等）→ 组装 Context
-  ├─ 对所有 Pose：EvaluatePose(i)   // 遍历 RuntimePoses 链式相乘，常驻求值
-  ├─ Blend(ActivePose.Output, TargetPose.Output, BlendAlpha)
+  ├─ 更新共享时间、收集输入（aim 朝向 / 输入向量）→ 组装 Context
+  ├─ EvaluateAllPoses()             // 每个 Pose 各求值一次，链式相乘，结果缓存进 PoseOutputs
+  ├─ TransitPose()                  // 推进 BlendAlpha
+  ├─ Blend(TransitionFromTransform, PoseOutputs[TargetPose], BlendAlpha)
   └─ 输出最终 Transform
 ```
+
+**为什么必须全量求值**：Animator 持有运行时状态（后坐 kick / 渐进偏移、Bob 相位、Jump 状态机、Tilt 平滑）。只求值参与 Blend 的 Pose 会让其余 Pose 的状态冻结 —— 更糟的是事件仍然广播给全部 Pose，于是休眠 Pose 的 Recoil 收到 `OnFire()` 后 `bIsPlayingRecoil = true` 但 `CurrentRecoilTime` 永远停在 0，切到该 Pose 的那一帧会凭空播一次 kick。全量求值一次解决「状态冻结」「切 Pose 跳变」「事件与积分不同步」三个问题，代价只有 N(Pose) × M(Animator) 次 `Evaluate`。
+
+**每个 Pose 每帧恰好一次**：重复求值会让有状态 Animator 以 2 倍速推进。这个不变量由 `EvaluateAllPoses` 的单次循环保证，不再依赖 `ActivePose == TargetPose` 的去重分支。
 
 ### 成员变量
 
@@ -31,14 +36,19 @@ Component.Tick
 | UWeaponAnimDefinition | AnimDefinition | 配置 DA（只读数据源） |
 | Pose 条目数组 | Poses | `TArray<FWeaponPoseEntry>`，每条 = 名字 + `TInstancedStruct<FWeaponAnimatorParamsBase>` 数组；`LoadAnimDefinition` 时从 DA 值拷贝 |
 | 运行时 Animator | RuntimePoses | `TArray<FWeaponPoseRuntime>`（`FWeaponPoseRuntime::Animators`），与 `Poses` 平行同序；`BuildRuntimeAnimators` 按 params `NewObject` 生成，求值 / 事件只走这一份 |
-| int32 | ActivePoseIndex | 当前参与输出的 Pose 下标 |
+| `TArray<FTransform>` | PoseOutputs | 每帧各 Pose 的求值结果缓存（与 `Poses` 平行同序） |
+| int32 | ActivePoseIndex | 当前 Pose 下标 |
 | int32 | TargetPoseIndex | Blend 目标 Pose 下标 |
-| float | BlendAlpha | 0~1，按 BlendTime / BlendCurve 推进 |
-| float | BlendTime | 切换时长 |
-| UCurveFloat | BlendCurve | 可选，Blend 曲线 |
-| float | ElapsedTime | 共享累计时间，所有持续型 Animator 使用 |
-| FWeaponAnimEvalSpec | Context | 每帧组装，下发给 Pose |
+| float | PoseTransitionAlpha | 0~1，线性推进（`PoseTransitionRate = 1 / TransitionTime`） |
+| FTransform | TransitionFromTransform | 过渡开始时冻结的输出快照，作为 Blend 源 |
+| bool | bIsTransitioning | 是否正在过渡 |
+| double | ElapsedTime | 共享累计时间（用 double，长会话不丢精度） |
+| FWeaponAnimEvalSpec | EvalSpec | 每帧组装，下发给 Pose |
 | `TMap<FName, FVector>` | Anchors | 预设锚点表（根/武器局部空间），Animator 按名字引用 |
+
+> **没有 `BlendCurve` / `BlendTime`**：过渡时长是 `SetTargetPose(PoseName, TransitionTime)` 的参数，alpha 线性推进；需要曲线时在外部自行映射。
+
+> **过渡源是冻结快照**：`SetTargetPose` 把当前 `OutputTransform` 存进 `TransitionFromTransform`，之后 `Blend(TransitionFromTransform, PoseOutputs[TargetPose], Alpha)`。因为源不是 `ActivePose` 的实时输出，**过渡中途再次切换不会回跳**，而是从屏幕上当前的画面继续。代价是过渡期间源 Pose 的动画不再贡献（内部状态仍然常驻热着）。
 
 ### 预设锚点（Anchor）
 
@@ -46,14 +56,16 @@ Component.Tick
 
 | 项 | 约定 |
 | --- | --- |
-| 数据结构 | `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly) TMap<FName, FVector> Anchors` |
+| 数据结构 | `UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FVector> Anchors` |
 | 坐标系 | **根（武器）局部空间**，与 `LocationOffset` 同系；不是世界空间，也不是骨骼/Socket 空间 |
 | 引用方式 | Animator 的 `FName AnchorName` 查表，解析成一个点 `A_i`（求值时读取） |
-| 查询 | `FVector GetAnchorPosition(FName) const`：未注册返回 `ZeroVector`（等价“绕原点”），调用侧应对空名/未命中抛 Warning |
+| 查询 | `FVector GetAnchorPosition(FName) const`：未注册返回 `ZeroVector`（等价“绕原点”） |
+| 校验 | 加载期（`BuildRuntimeAnimators`）收集所有 params 引用的锚点名，未命中 `Anchors` 的**去重后统一 Warning**；运行期零开销 |
 | 写入 | `void SetAnchorPosition(FName, FVector)`：由外部（动画机 / 挂点同步 / 子类封装）运行时刷新，组件内部不写 |
 | 查询 vs 求值 | 锚点查询是 `const`；但 `Animator::Evaluate` **不是** `const`——求值会写 Animator 自身状态（`Output`、持续型 Animator 的相位/平滑缓存等），这是有意为之 |
 | 生命周期 | 属于组件配置，**不进 DA**；DA 里的 params 只保存锚点**名字**，不保存坐标 |
 | 性能 | 每帧 N(Pose) × M(Animator) 次查表；后续应按“锚点变化即失效”的方式缓存到 Animator |
+| 可编辑性 | `EditAnywhere`（**每实例**）而不是 `EditDefaultsOnly`：锚点随武器型号/挂点变化，同一份 DA 要在不同武器上复用，就必须允许每个实例各配一份 |
 
 > 锚点表放在组件而不是 DA，是为了让同一份 DA 能在不同武器/挂点配置下复用；若确实需要多套锚点（左手/右手/不同枪型），再升级为 DA 级锚点表或 `EPivotAnchor` 枚举引用。
 
@@ -63,14 +75,16 @@ Component.Tick
 
 | 类型 | 例子 | 处理方式 |
 | --- | --- | --- |
-| 全局武器/角色事件 | Fire、Jump、Land、Tilt | 广播给**所有 Pose** 中**实现了对应能力接口**的 Animator |
+| 全局武器/角色事件 | Fire、Jump、Land、Tilt | 广播给**所有 Pose** 中**实现了对应能力接口**的 Animator（因为所有 Pose 都常驻求值，事件与状态积分始终同步） |
 | Pose 选择事件 | StartADS、EndADS、切 Stance | **不广播**，只切换 CurrentPose / TargetPose |
 
 事件分发通过**能力接口**完成（见“事件接口”一节），基类不声明任何事件函数。
 
+事件入口（`Fire` / `JumpStart` / `JumpMidAir` / `JumpEnd` / `SetTilt`）在 Animator 尚未构建时（`BeginPlay` 之前）会**丢弃事件并 Warning 一次**；调用方可用 `IsInitialized()` 自行判断顺序。
+
 ### Pose 选择
 
-- “什么游戏状态激活哪个 Pose”集中在一处映射（组件内 Switch / Map）。
+- **组件不做状态 → Pose 的映射**。gameplay 层决定激活哪个 Pose，直接调 `SetTargetPose(PoseName, TransitionTime)`；组件只负责求值与 Blend。
 - Pose 与 Stance 采用枚举式组合（如站姿腰射、站姿开镜、蹲姿开镜等），由 gameplay 层保证互斥，不做 Stance 修正层。
 
 ---
@@ -108,7 +122,7 @@ Component.Tick
 | TSubclassOf<UWeaponAnimatorBase> | AssociatedAnimatorClass | 写死：由派生 struct 构造函数设置；需序列化进 DA，因此是 `UPROPERTY(VisibleAnywhere)` 而非 `EditAnywhere` |
 | FName | AnchorName | 该 Animator 绕哪个组件级锚点旋转；`None` = 原点 |
 
-> 定义位置：`Config/WeaponAnimatorParams.h`（Animators 依赖 Config，方向正确）。
+> 定义位置：`Public/Config/WeaponAnimatorParams.h`（Animators 依赖 Config，方向正确）。
 
 > 派生 params（如 `FWeaponSwayParams`）只放策划可配置参数；构造函数里把 `AssociatedAnimatorClass` 指向对应 animator 类。`TInstancedStruct` 新增实例时会跑构造函数，因此编辑器里新增一个 params 就自动带上默认 animator 类。
 
@@ -138,7 +152,7 @@ Component.Tick
 | params struct | 对应 animator | 说明 |
 | --- | --- | --- |
 | `FWeaponFixedDeltaParams` | `UWeaponAnimator_FixedDelta` | `FTransform Delta`（基座 / 固定偏移） |
-| `FWeaponBobParams` | `UWeaponAnimator_Bob` | `IdleProfile` / `MoveProfile`（`FWeaponBobStruct`） + 三个速率 |
+| `FWeaponBobParams` | `UWeaponAnimator_Bob` | `IdleProfile` / `MoveProfile`（`FWeaponBobStruct`） + 三个速率；相位由 `DeltaTime` **积分** |
 | `FWeaponSwayParams` | `UWeaponAnimator_Sway` | `FWeaponSwayStruct Sway` + `SwayInterpolationRate` |
 | `FWeaponRecoilParams` | `UWeaponAnimator_Recoil` | `FWeaponRecoilStruct Recoil` + `RecoilAnimTime` + `RecoilCurve` |
 | `FWeaponJumpParams` | `UWeaponAnimator_Jump` | 7 个跳跃参数 |
@@ -146,6 +160,8 @@ Component.Tick
 | `FWeaponTiltParams` | `UWeaponAnimator_Tilt` | `TiltInterpolationRate` / 左右偏移 / `TiltRoll` |
 
 > 旧的数据块 `FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponRecoilStruct` **保持为普通聚合 struct**（不继承 params 基类），既被 params 嵌套复用，也让旧组件 `CPP_WeaponAnimComponent_OLD` 的 brace-init 继续可用。
+>
+> **默认值只有一个归属**：这三个 profile struct 的默认值写在**自己的成员初始化器**里；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile` 需要覆盖，因为 Idle / Move 本来就不同）。不要在两处同时设同一个字段 —— 之前 `FWeaponRecoilStruct` 自身默认 `RecoilOffset = (-8,2,0)`、params 构造函数又改成 `(-1,0,0)`，两套默认真值并存，改哪边都容易漏。
 
 ## 职责边界（关键）
 
@@ -219,10 +235,10 @@ Pose 不读 `Anchors`、也不区分根：所有公式在 Animator 内完成。
 
 | 数据类型 | 变量 | 说明 |
 | --- | --- | --- |
-| FVector | LocationOffset | 位移配置 |
-| FRotator | RotationOffset | 旋转配置（对外配置用 FRotator，内部转 FQuat） |
-| FName | AnchorName | 引用的预设锚点名（组件级 `Anchors` 表），解析为根/武器局部空间的一个点 |
+| FName | AnchorName | 引用的预设锚点名（组件级 `Anchors` 表），解析为根/武器局部空间的一个点；`Init` 时从 params 读入 |
 | FTransform | Output | 输出：本帧贡献。子类写未矫正的位移/旋转，基类 `Evaluate` 收尾做锚点矫正 |
+
+> `LocationOffset` / `RotationOffset` **不在基类上**：位移/旋转配置由每个派生 params struct 持有，基类只负责锚点矫正与强制 Scale = 1。
 
 ## 合成公式（本类负责，Pose 不再重复实现）
 
@@ -233,7 +249,8 @@ Output.SetScale3D(FVector::OneVector);
 
 // —— 基类 Evaluate 收尾：绕锚点旋转的平移补偿 ——
 const FQuat Q = Output.GetRotation();
-const FVector A = Spec.AnimComponent->GetAnchorPosition(AnchorName);  // 未配置视为 0
+const FVector A = Spec.AnimComponent ? Spec.AnimComponent->GetAnchorPosition(AnchorName)
+                                     : FVector::ZeroVector;             // 未配置视为 0
 if (!Q.IsIdentity() && !A.IsNearlyZero())
 {
     Output.SetLocation(Output.GetLocation() + A - Q.RotateVector(A));
@@ -256,9 +273,12 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 
 | 方法 | 说明 |
 | --- | --- |
-| `Evaluate(Context)` | 每帧入口。子类重写写出未矫正的 `Output`，末尾调用 `Super::Evaluate(Spec)`，由基类完成锚点矫正并返回最终 `FTransform` |
+| `Evaluate(Spec)` | 每帧入口。子类重写写出未矫正的 `Output`，末尾调用 `Super::Evaluate(Spec)`，由基类完成锚点矫正并返回最终 `FTransform` |
 | `Init(Params)` | 加载期由组件调用：接收 `const TInstancedStruct<FWeaponAnimatorParamsBase>&`，取 `GetPtr<具体Params>()` 并**存一份值副本**作为只读数据源（不持有指针，避免依赖 params 数组生命周期） |
-| `FinalizeOutput()` | 计划中的非虚工具函数：按上面的合成公式由配置生成输出。当前实现内联在基类 `Evaluate` 中，尚未拆出（待实现） |
+| `ResetState()` | 清空运行时状态（kick / 相位 / 平滑缓存），不动 params。子类重写必须先调 `Super::ResetState()`。由组件 `ResetAnimatorStates()` 统一调用（重生 / 换弹） |
+
+> 类标记是 `UCLASS(Abstract, Blueprintable)`。**不需要 `EditInlineNew` / `DefaultToInstanced`**：animator 由 `NewObject` 创建、存在 `TArray<TObjectPtr<>>` 里，从不内联进属性。
+> `Blueprintable` 目前没有实际用处：`AssociatedAnimatorClass` 写死在 C++ params 构造函数里且是 `VisibleAnywhere`，BP 子类接不进 Pose。
 
 > **基类不声明任何事件函数**。需要响应事件的 Animator 实现下节的能力接口。基类的职责只有“求值并输出一份变换”。
 
@@ -276,7 +296,9 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 
 - **纯 native 接口**（`UINTERFACE(MinimalAPI)`，不加 `BlueprintType` / 不加 `UFUNCTION`）：params 只走 C++，无蓝图扩展需求。
 - 类声明写成 `class UWeaponAnimator_X : public UWeaponAnimatorBase, public IWeaponXAnimator`，UHT 会自动登记接口。
-- 查询类方法（`GetCurrentRecoilOffset`、`GetCurrentTiltRoll`、`GetTiltDirection`、`GetJumpState`）**暂时留在具体类上**（`UFUNCTION(BlueprintPure)` 保留蓝图访问），等出现“实现无关的消费者”时再抽成接口，避免 `UFUNCTION` 与接口覆写混用的坑。
+- 查询类方法（`GetCurrentRecoilOffset`、`GetCurrentRecoilRotation`、`GetCurrentTiltRoll`、`GetTiltDirection`、`GetJumpState`）**留在具体类上**（`UFUNCTION(BlueprintPure)`），组件层提供转发：`GetCameraRoll()` / `GetRecoilOffset()` / `GetRecoilRotation()`，按 Blend alpha 在 Active / Target 两个 Pose 之间插值。
+- **Tilt 的 roll 会被应用两次的风险**：Tilt animator 既把 roll 写进武器 Transform，又通过 `GetCameraRoll()` 暴露给相机侧。相机消费者必须**二选一**，不能叠加（旧组件只 roll 相机）。
+- 副作用（后坐镜头震动 / 力反馈）仍然没有通道：animator 只能产出 Transform，需要组件提供播放钩子。
 - 新增一个事件族 = 新增一个接口 + 组件加一个缓存数组和一个转发函数；基类和已有 Animator 完全不动。
 
 ## 基座 Animator：UWeaponAnimator_FixedDelta
@@ -289,8 +311,19 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 
 | 类型 | 例子 | 驱动方式 |
 | --- | --- | --- |
-| 持续型 | Sway、Bob、MovementOffset | 每帧 `Evaluate`，状态连续，**永不重置** |
+| 持续型 | Sway、Bob、MovementOffset | 每帧 `Evaluate`，状态连续；只由 `ResetState()` 显式重置 |
 | 事件型 | Recoil（`IWeaponFireAnimator`）、Jump（`IWeaponJumpAnimator`）、Tilt（`IWeaponTiltAnimator`） | 由全局事件触发，组件按接口缓存分发 |
+
+**相位必须积分，不能用 `Time × Frequency`**：Bob 的频率在 Idle / Move 两套 profile 之间连续插值，若相位写成 `Time × Frequency`，频率每帧变化 `dFreq` 就会让整个波形平移 `Time × dFreq`。`Time` 是自组件启动以来的累计秒数，开局 10 秒后 `dFreq = 0.01` 就是每帧 0.1 rad 的相位抖动，开局 1000 秒后是每帧 1 rad —— 玩家一起步/停步，Bob 就变成噪声。所以：
+
+```cpp
+BobPhase  += Spec.DeltaTime * Profile.BobFrequencyMultiplier;
+NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
+```
+
+代价是**放弃「跨 Pose 相位同步」**：每个 Pose 的 Bob 实例各跑各的相位。但不同 Pose 的频率本来就不可能同相，Blend 两个不同相位的输出和 Blend 两个同相位的输出没有区别，所以这条承诺本来就没有实际收益。
+
+`BobPhase` 只喂给 `Sin(k * phase + c)`（k = 1 或 2），因此按 `2π × 1024` 回绕是无缝的，同时保住 float 精度。
 
 ---
 
@@ -300,14 +333,21 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 
 | 字段 | 说明 |
 | --- | --- |
-| Time | 共享累计时间（秒），持续型效果（Bob）用它保证相位同步 |
+| Time | 共享累计时间（秒），自组件开始 Tick 起累加。**只作为绝对时钟备用**；相位连续型效果必须自己用 `DeltaTime` 积分相位 |
 | DeltaTime | 帧间隔 |
-| ControlRotation | 当前控制器朝向（绝对） |
-| ControlRotationDelta | 朝向每帧差值（供 Sway 使用，组件计算好再传入） |
-| InputVector | 移动意图方向（来自 CMC 的 `GetLastInputVector()`，幅度 ≤ 1） |
+| ControlRotationDelta | Aim 朝向的每帧变化量，**已归一化到 60 Hz 参考帧**（度 / (1/60 s)） |
+| InputVector | 移动意图，**aim 空间**：X = 前、Y = 右、Z = 上，幅度 ≤ 1 |
 | AnimComponent | 求值所属组件，仅用于解析锚点 |
 
 不放状态类信息：站姿 / 开镜 / 型号预设属于 Pose；速度比、混合权重等派生量由需要它的 Animator 自己算。
+
+**`ControlRotationDelta` 的归一化**：原始的每帧朝向差会随帧率升高而变小，同样的甩枪速度在 144 Hz 下只有 30 Hz 的 1/5，Sway 幅度会差好几倍。组件在 `CollectInput` 里乘 `60 * DeltaTime` 把它折算回 60 Hz 的等价量，这样既有的 `SwayYawMultiplier` / `SwayYawMax` 调参**不用改**就能在任意帧率下保持一致。**不要再除一次 `DeltaTime`**。
+
+**`InputVector` 的坐标系**：CMC 的 `GetLastInputVector()` 返回的是**世界空间**向量（引擎注释明确写了 "in world space"），而 `MovementOffset` 把 `X` 当前、`Y` 当右使用。组件用 aim yaw 做 `UnrotateVector` 转换；直接把世界空间向量喂给 animator 的话，只有角色面朝世界 +X 时才正确，面朝 +Y 时武器会往侧面甩。`InputVector.Z` 对 CMC 恒为 0，所以 `MovementOffsetMax.Z` 是死参数。
+
+`ControlRotation`（绝对朝向）字段已移除：没有任何 Animator 消费它。
+
+**Aim 朝向的来源**是 `APawn::GetBaseAimRotation()`（有 Controller 时等于 `Controller->GetControlRotation()`，否则是 Actor 朝向），因此 AI / 模拟端也能拿到值，不再像旧实现那样 `Cast<APlayerController>` 失败就完全没有 Sway。
 
 ---
 
@@ -321,16 +361,25 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 | 链式顺序依赖 | 已定：数组靠前 = 更外层（父级）。靠前的 Animator 旋转会带动靠后的位移（二阶量）；大幅旋转放到基座上 |
 | 位移随旋转转动 | 已定：效果层随**根旋转**转动；根位移本身不被旋转，因此旧组件的 Base 数值可直接迁移，无需重调 |
 | 瞄具对齐（旧 ADSCorrection） | 锚点只覆盖“旋转导致瞄具偏移”的部分；瞄具落点的平移补偿需要独立的 ADSAlignAnimator（待补） |
-| 基座识别 | 已定：不加根字段/标记，数组第 0 个即基座；`BeginPlay` 只检查 Pose 非空 |
-| 同一 Pose 每帧重复求值 | 已修：组件对 `ActivePoseIndex == TargetPoseIndex` 只求值一次（否则 Bob/Sway 会跑 2 倍速） |
+| 基座识别 | 已定：不加根字段/标记，数组第 0 个即基座；`BuildRuntimeAnimators` 只检查 Pose 非空 / 名字非空且不重复 |
+| 同一 Pose 每帧重复求值 | 已修：`EvaluateAllPoses()` 单次循环求值全部 Pose，每帧各一次（否则 Bob/Sway 会跑 2 倍速） |
+| 休眠 Pose 的状态 | 已修：全量常驻求值后不再有「休眠 Pose」——事件广播与状态积分始终同步，切 Pose 不再重放陈旧 kick |
+| 过渡被打断时的跳变 | 已修：`SetTargetPose` 冻结当前 `OutputTransform` 作为 Blend 源，中途再切换从屏幕当前画面继续 |
 | 配置与逻辑的承载方式 | 已定：params 用 `TInstancedStruct`（纯数据，值拷贝），逻辑用运行时 UObject（`NewObject + Init`）；不再需要 `DuplicateObject` |
 | 事件分发方式 | 已定：按能力族拆成纯 C++ 接口（Fire / Jump / Tilt），基类不声明任何事件；组件加载时缓存接口列表，运行期零 Cast |
-| 查询方法归属 | 暂时留在具体类（`UFUNCTION(BlueprintPure)`）；等出现实现无关的消费者时再抽接口 |
+| 查询方法归属 | 留在具体类（`UFUNCTION(BlueprintPure)`），组件层转发 `GetCameraRoll()` / `GetRecoilOffset()` / `GetRecoilRotation()`；等出现实现无关的消费者时再抽接口 |
 | params 与 animator 的关联 | 已定：1:1 写死在 params struct 的 `AssociatedAnimatorClass` 中，不加额外关联层；代价是后续变更需迁移 DA |
-| `AssociatedAnimatorClass` 序列化 | 需验证：`FInstancedStruct` 新增实例时派生 struct 构造函数是否自动填上默认类（编辑器内实测） |
+| `AssociatedAnimatorClass` 序列化 | **已验证通过**：UHT 生成 `UScriptStruct::TCppStructOps<T>`，`Construct` 走 `::new (Dest) CppStruct()`（`Class.h`），`WithZeroConstructor` 默认 false，因此用户默认构造函数会跑。`FInstancedStruct::InitializeAs` 的两条路径（类型不匹配 → `Reset()` + `InitializeStruct`；类型匹配且无内存 → `ClearScriptStruct`）都会重新构造 ⇒ 编辑器里新增 params 会自动填上类 |
 | params struct 不能再 brace-init | 已踩坑：有基类/构造函数后不再是 aggregate；旧代码的 `{ a, b, c }` 需改为逐字段赋值 |
 | `TInstancedStruct` 与 `FInstancedStruct` | 已踩坑（5.8）：前者是 wrapper，不是后者子类；不能隐式转换。`Init` 参数直接写 `const TInstancedStruct<FWeaponAnimatorParamsBase>&` |
-| `LoadAnimDefinition` 调用时机 | TODO：过渡方案后续补；目前只有 `BeginPlay` + 手动调用，换枪/换 DA 需自行调用 |
+| `LoadAnimDefinition` 调用时机 | 已实现：`BeginPlay` 自动调用；换枪/换 DA 手动调用，**当前 Pose 按名字保留**，Animator 状态全部重建。需要保留 Animator 对象只清状态时用 `ResetAnimatorStates()` |
 | 旧数据块改名 | TODO：`FWeapon*Struct` → `FWeapon*Profile`，与删除旧组件一起做（改名会让旧 BP 资产的序列化数据失配） |
 | 事件族接口划分 | 已定：按能力族拆为 `IWeaponFireAnimator` / `IWeaponJumpAnimator` / `IWeaponTiltAnimator`，纯 native 接口，基类不声明事件 |
 | Animator 具体事件族清单 | 随需求新增接口（新族只动接口 + 组件缓存 + 转发） |
+| 输入坐标系 | 已定：`InputVector` 是 aim 空间（组件做 world → aim 转换）；`ControlRotationDelta` 归一化到 60 Hz 参考帧 |
+| Bob 相位 | 已修：改为 `DeltaTime` 积分；放弃「跨 Pose 相位同步」（不同频率本来不可能同相） |
+| 默认值归属 | 已定：profile struct 的成员初始化器是唯一来源，params 构造函数只覆盖按 profile 不同的字段 |
+| 公开头的导出宏 | 已修：`Public/` 下所有 USTRUCT / UCLASS 都带 `WEAPONANIMPLUGIN_API`；`CoreUObject` / `Engine` 改为 public 依赖 |
+| 编辑器预览 | **未实现**：`OnConstruction` 构建 + `bTickInEditor` 待补；目前调参必须进 PIE |
+| 内容资产 | **未创建**：`Content/` 里还没有 `UWeaponAnimDefinition`，新系统尚未在编辑器 / PIE 里跑过 |
+| 旧类重命名重定向 | **未加**：`CPP_WeaponAnimComponent` → `CPP_WeaponAnimComponent_OLD` 没有 `CoreRedirects`，旧资产需手动迁移 |
