@@ -3,6 +3,23 @@
 
 #include "Animators/WeaponAnimator_Tilt.h"
 
+#include "StructUtils/InstancedStruct.h"
+
+FWeaponTiltParams::FWeaponTiltParams()
+{
+	AssociatedAnimatorClass = UWeaponAnimator_Tilt::StaticClass();
+}
+
+void UWeaponAnimator_Tilt::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
+{
+	Super::Init(InParams);
+
+	if (const FWeaponTiltParams* Loaded = InParams.GetPtr<FWeaponTiltParams>())
+	{
+		Params = *Loaded;
+	}
+}
+
 void UWeaponAnimator_Tilt::OnTiltChanged(int32 Direction)
 {
 	TiltDirection = FMath::Clamp(Direction, -1, 1);
@@ -15,7 +32,7 @@ void UWeaponAnimator_Tilt::SetTiltDirection(int32 Direction)
 
 FTransform UWeaponAnimator_Tilt::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
-	const float Alpha = ComputeInterpAlpha(Spec.DeltaTime, TiltInterpolationRate);
+	const float Alpha = ComputeInterpAlpha(Spec.DeltaTime, Params.TiltInterpolationRate);
 
 	FVector TargetOffset = FVector::ZeroVector;
 	float TargetRoll = 0.f;
@@ -23,13 +40,13 @@ FTransform UWeaponAnimator_Tilt::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	switch (TiltDirection)
 	{
 	case 1:
-		TargetOffset = TiltOffsetRight;
-		TargetRoll = TiltRoll;
+		TargetOffset = Params.TiltOffsetRight;
+		TargetRoll = Params.TiltRoll;
 		break;
 
 	case -1:
-		TargetOffset = TiltOffsetLeft;
-		TargetRoll = -TiltRoll;
+		TargetOffset = Params.TiltOffsetLeft;
+		TargetRoll = -Params.TiltRoll;
 		break;
 
 	default:

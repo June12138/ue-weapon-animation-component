@@ -38,6 +38,8 @@ public class WeaponAnimPlugin : ModuleRules
 				"Engine",
 				"Slate",
 				"SlateCore",
+				// TInstancedStruct / FInstancedStruct live in CoreUObject since 5.6
+				// (the old experimental "StructUtils" module is deprecated, do NOT add it)
 				// ... add private dependencies that you statically link with here ...	
 			}
 			);

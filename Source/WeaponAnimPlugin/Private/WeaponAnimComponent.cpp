@@ -9,16 +9,17 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
+#include "StructUtils/InstancedStruct.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimComponent, Log, All);
 
 namespace
 {
-	/** Visits every animator of every pose (null entries skipped) */
+	/** Visits every runtime animator of every pose (null entries skipped) */
 	template <typename FuncType>
-	void ForEachAnimator(const TArray<FWeaponPoseEntry>& Poses, FuncType&& Func)
+	void ForEachAnimator(const TArray<FWeaponPoseRuntime>& RuntimePoses, FuncType&& Func)
 	{
-		for (const FWeaponPoseEntry& Pose : Poses)
+		for (const FWeaponPoseRuntime& Pose : RuntimePoses)
 		{
 			for (const TObjectPtr<UWeaponAnimatorBase>& Animator : Pose.Animators)
 			{
@@ -48,26 +49,26 @@ void UWeaponAnimComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	ActivePoseIndex = Poses.Num() > 0 ? 0 : INDEX_NONE;
+	// Builds the runtime animators (and validates the pose list) from AnimDefinition or the
+	// inline Poses
+	LoadAnimDefinition();
+}
 
-	if (ActivePoseIndex == INDEX_NONE)
-	{
-		UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: no pose configured, output stays at identity"), *GetName());
-	}
+void UWeaponAnimComponent::BuildRuntimeAnimators()
+{
+	RuntimePoses.Reset();
+	RuntimePoses.SetNum(Poses.Num());
 
-	// Sanity checks: every pose needs animators and a unique, non-empty name
+	// Every pose needs animators and a unique, non-empty name
 	TSet<FName> PoseNames;
-	for (const FWeaponPoseEntry& Pose : Poses)
+
+	for (int32 PoseIndex = 0; PoseIndex < Poses.Num(); ++PoseIndex)
 	{
-		if (Pose.Animators.Num() == 0)
-		{
-			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose '%s' has no animator"),
-				*GetName(), *Pose.PoseName.ToString());
-		}
+		const FWeaponPoseEntry& Pose = Poses[PoseIndex];
 
 		if (Pose.PoseName.IsNone())
 		{
-			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: a pose has no PoseName"), *GetName());
+			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose %d has no PoseName"), *GetName(), PoseIndex);
 		}
 		else if (PoseNames.Contains(Pose.PoseName))
 		{
@@ -78,11 +79,56 @@ void UWeaponAnimComponent::BeginPlay()
 		{
 			PoseNames.Add(Pose.PoseName);
 		}
+
+		if (Pose.Animators.Num() == 0)
+		{
+			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose '%s' has no animator"),
+				*GetName(), *Pose.PoseName.ToString());
+		}
+
+		for (const TInstancedStruct<FWeaponAnimatorParamsBase>& Params : Pose.Animators)
+		{
+			const FWeaponAnimatorParamsBase* ParamsBase = Params.GetPtr<FWeaponAnimatorParamsBase>();
+			if (!ParamsBase)
+			{
+				UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose '%s' has an empty / invalid params entry"),
+					*GetName(), *Pose.PoseName.ToString());
+				continue;
+			}
+
+			UClass* AnimatorClass = ParamsBase->AssociatedAnimatorClass.Get();
+
+			if (!AnimatorClass)
+			{
+				UE_LOG(LogWeaponAnimComponent, Warning,
+					TEXT("%s: pose '%s' has params of type '%s' without an AssociatedAnimatorClass"),
+					*GetName(), *Pose.PoseName.ToString(), *Params.GetScriptStruct()->GetName());
+				continue;
+			}
+
+			UWeaponAnimatorBase* Animator = NewObject<UWeaponAnimatorBase>(this, AnimatorClass);
+			if (!Animator)
+			{
+				UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: failed to create animator of class '%s'"),
+					*GetName(), *AnimatorClass->GetName());
+				continue;
+			}
+
+			// The params are handed over as a read-only copy; the animator keeps its own value
+			Animator->Init(Params);
+			RuntimePoses[PoseIndex].Animators.Add(Animator);
+		}
 	}
 
+	ActivePoseIndex = RuntimePoses.Num() > 0 ? 0 : INDEX_NONE;
 	TargetPoseIndex = ActivePoseIndex;
 	PoseTransitionAlpha = 1.f;
 	bIsTransitioning = false;
+
+	if (ActivePoseIndex == INDEX_NONE)
+	{
+		UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: no pose configured, output stays at identity"), *GetName());
+	}
 
 	RebuildAnimatorCaches();
 }
@@ -95,9 +141,7 @@ void UWeaponAnimComponent::RebuildAnimatorCaches()
 
 	// Only animators implementing a given capability end up in its list, so dispatch never has to
 	// test whether an animator cares about the event.
-	// TODO: once LoadAnimDefinition builds RuntimeAnimators (config -> NewObject), iterate those
-	// instead of the inline animators stored in Poses.
-	ForEachAnimator(Poses, [this](UWeaponAnimatorBase& Animator)
+	ForEachAnimator(RuntimePoses, [this](UWeaponAnimatorBase& Animator)
 	{
 		if (IWeaponFireAnimator* Fire = Cast<IWeaponFireAnimator>(&Animator))
 		{
@@ -163,12 +207,12 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 {
 	FTransform Output = FTransform::Identity;
 
-	if (!Poses.IsValidIndex(PoseIndex))
+	if (!RuntimePoses.IsValidIndex(PoseIndex))
 	{
 		return Output;
 	}
 
-	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : Poses[PoseIndex].Animators)
+	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimePoses[PoseIndex].Animators)
 	{
 		if (!Animator)
 		{
@@ -197,13 +241,13 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	// 1. Evaluate each pose once per frame: evaluating twice when Active == Target would advance
 	//    the animators' internal state at double speed
 	FTransform ActiveTransform = FTransform::Identity;
-	if (Poses.IsValidIndex(ActivePoseIndex))
+	if (RuntimePoses.IsValidIndex(ActivePoseIndex))
 	{
 		ActiveTransform = EvaluatePose(ActivePoseIndex);
 	}
 
 	FTransform TargetTransform = ActiveTransform;
-	if (TargetPoseIndex != ActivePoseIndex && Poses.IsValidIndex(TargetPoseIndex))
+	if (TargetPoseIndex != ActivePoseIndex && RuntimePoses.IsValidIndex(TargetPoseIndex))
 	{
 		TargetTransform = EvaluatePose(TargetPoseIndex);
 	}
@@ -253,10 +297,14 @@ FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const F
 
 void UWeaponAnimComponent::LoadAnimDefinition()
 {
-	// TODO: copy the pose entries out of a UWeaponAnimDefinition asset (DuplicateObject) into Poses
+	// The asset is a pure data template: poses are plain structs, so this is a value copy (the
+	// TInstancedStruct entries copy their params struct). No UObject deep copy is involved.
+	if (AnimDefinition)
+	{
+		Poses = AnimDefinition->Poses;
+	}
 
-	// The animator set changed, so the dispatch caches must be rebuilt as well
-	RebuildAnimatorCaches();
+	BuildRuntimeAnimators();
 }
 
 void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
@@ -265,6 +313,14 @@ void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 	if (FoundIndex == INDEX_NONE)
 	{
 		UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose '%s' not found"), *GetName(), *PoseName.ToString());
+		return;
+	}
+
+	if (!RuntimePoses.IsValidIndex(FoundIndex))
+	{
+		UE_LOG(LogWeaponAnimComponent, Warning,
+			TEXT("%s: pose '%s' exists but has no runtime animators; call LoadAnimDefinition after editing Poses"),
+			*GetName(), *PoseName.ToString());
 		return;
 	}
 

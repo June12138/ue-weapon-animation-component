@@ -7,6 +7,27 @@
 #include "Animators/WeaponAnimatorInterfaces.h"
 #include "WeaponAnimator_Tilt.generated.h"
 
+/** Tilt animator params */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponTiltParams : public FWeaponAnimatorParamsBase
+{
+	GENERATED_BODY()
+
+	FWeaponTiltParams();
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
+	float TiltInterpolationRate = 5.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
+	FVector TiltOffsetLeft = FVector(0.f, -20.f, 0.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
+	FVector TiltOffsetRight = FVector(0.f, 20.f, 0.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
+	float TiltRoll = 15.f;
+};
+
 /**
  * Weapon tilt: leans the weapon to one side and rolls it. The direction is gameplay state
  * pushed in through OnTiltChanged (no toggling logic hidden in the animator).
@@ -20,10 +41,11 @@ class WEAPONANIMPLUGIN_API UWeaponAnimator_Tilt : public UWeaponAnimatorBase, pu
 {
 	GENERATED_BODY()
 public:
+	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
+	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+
 	/** IWeaponTiltAnimator */
 	virtual void OnTiltChanged(int32 Direction) override;
-
-	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
 
 	/** -1 = left, 0 = none, 1 = right */
 	UFUNCTION(BlueprintCallable, Category = "Tilt")
@@ -35,20 +57,11 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Tilt")
 	float GetCurrentTiltRoll() const { return CurrentTiltRoll; }
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
-	float TiltInterpolationRate = 5.f;
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
-	FVector TiltOffsetLeft = FVector(0.f, -20.f, 0.f);
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
-	FVector TiltOffsetRight = FVector(0.f, 20.f, 0.f);
-
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
-	float TiltRoll = 15.f;
-
 protected:
-	/** -1 = left, 1 = right, 0 = none (gameplay state, not a config switch) */
+	UPROPERTY()
+	FWeaponTiltParams Params;
+
+	/** -1 = left, 1 = right, 0 = none (gameplay state, not a params switch) */
 	int32 TiltDirection = 0;
 	FVector CurrentTiltOffset = FVector::ZeroVector;
 	float CurrentTiltRoll = 0.f;

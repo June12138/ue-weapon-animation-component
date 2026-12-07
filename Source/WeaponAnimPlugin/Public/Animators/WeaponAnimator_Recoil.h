@@ -51,32 +51,13 @@ struct FWeaponRecoilStruct
 	TSubclassOf<UCameraShakeBase> RecoilCameraShakeClass;
 };
 
-/**
- * Weapon recoil: fire kick driven by a curve, plus a progressive part that keeps
- * accumulating during the kick and recovers afterwards.
- *
- * Event driven (nothing happens until OnFire is broadcast) and self-contained: the preset is
- * this animator's own config, so per-weapon / per-stance recoil is expressed by different
- * poses (or by different animator instances), not by a runtime name lookup.
- */
-UCLASS()
-class WEAPONANIMPLUGIN_API UWeaponAnimator_Recoil : public UWeaponAnimatorBase, public IWeaponFireAnimator
+/** Recoil animator params: the recoil profile plus its kick timing / curve */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponRecoilParams : public FWeaponAnimatorParamsBase
 {
 	GENERATED_BODY()
-public:
-	UWeaponAnimator_Recoil();
 
-	/** IWeaponFireAnimator */
-	virtual void OnFire() override;
-
-	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
-
-	/** Total offset produced by the kick and the gradual part (used by sight alignment) */
-	UFUNCTION(BlueprintPure, Category = "Recoil")
-	FVector GetCurrentRecoilOffset() const { return CurrentRecoilOffset + CurrentRecoilGradualOffset; }
-
-	UFUNCTION(BlueprintPure, Category = "Recoil")
-	FRotator GetCurrentRecoilRotation() const { return RecoilRotation + CurrentRecoilGradualRotation; }
+	FWeaponRecoilParams();
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil")
 	FWeaponRecoilStruct Recoil;
@@ -88,8 +69,38 @@ public:
 	/** Kick curve, sampled with time / RecoilAnimTime. Without a curve no kick is played */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil")
 	TObjectPtr<UCurveFloat> RecoilCurve = nullptr;
+};
+
+/**
+ * Weapon recoil: fire kick driven by a curve, plus a progressive part that keeps
+ * accumulating during the kick and recovers afterwards.
+ *
+ * Event driven (nothing happens until OnFire is broadcast) and self-contained: the params are
+ * this animator's own, so per-weapon / per-stance recoil is expressed by different poses
+ * (or by different params instances), not by a runtime name lookup.
+ */
+UCLASS()
+class WEAPONANIMPLUGIN_API UWeaponAnimator_Recoil : public UWeaponAnimatorBase, public IWeaponFireAnimator
+{
+	GENERATED_BODY()
+public:
+	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
+	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+
+	/** IWeaponFireAnimator */
+	virtual void OnFire() override;
+
+	/** Total offset produced by the kick and the gradual part (used by sight alignment) */
+	UFUNCTION(BlueprintPure, Category = "Recoil")
+	FVector GetCurrentRecoilOffset() const { return CurrentRecoilOffset + CurrentRecoilGradualOffset; }
+
+	UFUNCTION(BlueprintPure, Category = "Recoil")
+	FRotator GetCurrentRecoilRotation() const { return RecoilRotation + CurrentRecoilGradualRotation; }
 
 protected:
+	UPROPERTY()
+	FWeaponRecoilParams Params;
+
 	FVector KickTarget = FVector::ZeroVector;
 	FVector KickRotationTarget = FVector::ZeroVector;
 	FVector CurrentRecoilOffset = FVector::ZeroVector;

@@ -17,24 +17,13 @@ enum class EWeaponJumpState : uint8
 	Land
 };
 
-/**
- * Jump offset (legacy "Jump" module): a small state machine that drives a vertical offset.
- * Event driven through OnJumpStart / OnJumpMidAir / OnJumpEnd.
- */
-UCLASS()
-class WEAPONANIMPLUGIN_API UWeaponAnimator_Jump : public UWeaponAnimatorBase, public IWeaponJumpAnimator
+/** Jump animator params */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponJumpParams : public FWeaponAnimatorParamsBase
 {
 	GENERATED_BODY()
-public:
-	/** IWeaponJumpAnimator */
-	virtual void OnJumpStart() override;
-	virtual void OnJumpMidAir() override;
-	virtual void OnJumpEnd() override;
 
-	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
-
-	UFUNCTION(BlueprintPure, Category = "Jump")
-	EWeaponJumpState GetJumpState() const { return JumpState; }
+	FWeaponJumpParams();
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Jump")
 	float JumpOffset = 8.f;
@@ -57,9 +46,33 @@ public:
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Jump")
 	float JumpMultiplier = 1.f;
+};
+
+/**
+ * Jump offset (legacy "Jump" module): a small state machine that drives a vertical offset.
+ * Event driven through IWeaponJumpAnimator (OnJumpStart / OnJumpMidAir / OnJumpEnd).
+ */
+UCLASS()
+class WEAPONANIMPLUGIN_API UWeaponAnimator_Jump : public UWeaponAnimatorBase, public IWeaponJumpAnimator
+{
+	GENERATED_BODY()
+public:
+	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
+	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+
+	/** IWeaponJumpAnimator */
+	virtual void OnJumpStart() override;
+	virtual void OnJumpMidAir() override;
+	virtual void OnJumpEnd() override;
+
+	UFUNCTION(BlueprintPure, Category = "Jump")
+	EWeaponJumpState GetJumpState() const { return JumpState; }
 
 protected:
 	void UpdateJumpState();
+
+	UPROPERTY()
+	FWeaponJumpParams Params;
 
 	EWeaponJumpState JumpState = EWeaponJumpState::Default;
 	float CurrentJumpOffset = 0.f;

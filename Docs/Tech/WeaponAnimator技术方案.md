@@ -28,10 +28,10 @@
 UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 Transform
   ├─ Anchors                —— 预设锚点表 TMap<FName, FVector>（根/武器局部空间）
   ├─ Poses                  —— 配置数据：TArray<FWeaponPoseEntry>（纯值，来自 DA）
-  │    └─ FWeaponPoseEntry         —— 姿态（struct：名字 + config 数组）
-  │         └─ TInstancedStruct<FWeaponAnimatorParamsBase>[]  —— 纯数据 config
+  │    └─ FWeaponPoseEntry         —— 姿态（struct：名字 + params 数组）
+  │         └─ TInstancedStruct<FWeaponAnimatorParamsBase>[]  —— 纯数据 params
   │              └─ AssociatedAnimatorClass（写死在 struct 构造函数里，1:1）
-  ├─ RuntimeAnimators       —— 运行时：TArray<TArray<UWeaponAnimatorBase*>>，加载时 NewObject 生成
+  ├─ RuntimePoses           —— 运行时：TArray<FWeaponPoseRuntime>，加载时 NewObject 生成
   │    └─ UWeaponAnimatorBase     —— 逻辑 + 运行时状态
   │         ├─ LocationOffset / RotationOffset / AnchorName（绕锚点矫正在此完成）
   │         ├─ UWeaponAnimator_FixedDelta —— 基座（放在数组首位）
@@ -46,13 +46,13 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | 只输出 Transform | 组件不碰任何场景组件，输出交给外部消费 |
 | 合成公式下放 Animator | 位移/旋转如何合成（含绕预设锚点旋转带来的位移）由 Animator 负责；Pose 只做聚合 |
 | 锚点集中管理 | 旋转中心以名字存放在组件级 `Anchors` 表，Animator 只存 `FName`，避免多个 Animator 各存一份坐标造成漂移 |
-| 数据与逻辑分离 | config 用 `TInstancedStruct`（纯数据、值拷贝），逻辑与运行时状态放在 UObject animator；不再使用嵌套 Instanced UObject |
-| DA 只读数据源 + 加载期实例化 | 读 DA 的 config struct → 取 `AssociatedAnimatorClass` → `NewObject` 生成 animator → 把 config 作为只读副本传入 `Init()` |
+| 数据与逻辑分离 | params 用 `TInstancedStruct`（纯数据、值拷贝），逻辑与运行时状态放在 UObject animator；不再使用嵌套 Instanced UObject |
+| DA 只读数据源 + 加载期实例化 | 读 DA 的 params struct → 取 `AssociatedAnimatorClass` → `NewObject` 生成 animator → 把 params 作为只读副本传入 `Init()` |
 | 所有 Pose 常驻求值 | 保持状态热，切换无缝，无需 activate/deactivate |
 | 共享时间源 | 所有 Animator 使用组件统一的 DeltaTime / ElapsedTime |
 | 最终 Transform Blend | 切换只 Blend Current/Target 的输出，不 Blend 内部状态 |
 
-### 2.3 config（InstancedStruct） vs 逻辑（UObject） 选型
+### 2.3 params（InstancedStruct） vs 逻辑（UObject） 选型
 
 最终采用的是**混合方案**：数据用 struct，逻辑用 UObject。
 
@@ -62,11 +62,11 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | 逻辑承载 | 虚函数 | 无虚函数 | 虚函数（UObject animator） |
 | 编辑器嵌套 | struct 内嵌 Instanced 对象，操作体验一般 | 内联 struct 列表 | 内联 struct 列表 |
 | Blueprint 扩展 | 强 | 无 | 无（已确认不需要） |
-| 关联方式 | 对象自己就是 config | 需额外关联 | 写死在 config 的 `AssociatedAnimatorClass` |
+| 关联方式 | 对象自己就是 params | 需额外关联 | 写死在 params 的 `AssociatedAnimatorClass` |
 
-结论：config 走 `TInstancedStruct`，纯数据、可校验、可复用、拷贝便宜；animator 走 UObject，承载逻辑与每实例状态。两者 1:1，关联写死在 config struct 里，不额外加关联层。
+结论：params 走 `TInstancedStruct`，纯数据、可校验、可复用、拷贝便宜；animator 走 UObject，承载逻辑与每实例状态。两者 1:1，关联写死在 params struct 里，不额外加关联层。
 
-> 代价：config struct 无法被蓝图派生；如以后真需要 BP 扩展 config，可再加入可选的 `DataAsset` 参考字段，但不在当前范围内。
+> 代价：params struct 无法被蓝图派生；如以后真需要 BP 扩展 params，可再加入可选的 `DataAsset` 参考字段，但不在当前范围内。
 
 ---
 
@@ -79,9 +79,9 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 
 | 成员 | 类型 | 说明 |
 | --- | --- | --- |
-| AnimDefinition | `TObjectPtr<UWeaponAnimDefinition>` | 配置 DA（`EditAnywhere, BlueprintReadWrite`） |
-| Poses | `UPROPERTY(EditAnywhere) TArray<FWeaponPoseEntry>` | 姿态条目（名字 + `TInstancedStruct` config 数组），纯数据 |
-| RuntimeAnimators | `UPROPERTY() TArray<FWeaponPoseRuntime>` | 与 `Poses` 平行的运行时 animator（加载时生成），求值只走这一份 |
+| AnimDefinition | `TObjectPtr<UWeaponAnimDefinition>` | 可选配置 DA；为空时直接用内联 `Poses` |
+| Poses | `UPROPERTY(EditAnywhere) TArray<FWeaponPoseEntry>` | 姿态条目（名字 + `TInstancedStruct` params 数组），纯数据；由 `LoadAnimDefinition` 从 DA 值拷贝 |
+| RuntimePoses | `UPROPERTY() TArray<FWeaponPoseRuntime>` | 与 `Poses` 平行同序的运行时 animator（加载时生成），求值与事件分发只走这一份 |
 | ActivePoseIndex | `int32` | 当前参与输出的条目下标 |
 | TargetPoseIndex | `int32` | Blend 目标条目下标 |
 | BlendAlpha | `float` | 0~1 |
@@ -97,7 +97,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 Tick:
   1. 更新 ElapsedTime / DeltaTime
   2. 收集输入（ControlRotation + 差值、CMC 输入向量与速度）→ 组装 Context
-  3. for i in Poses: EvaluatePose(i)          // 遍历 RuntimeAnimators[i] 链式相乘，全量常驻求值
+  3. for i in Poses: EvaluatePose(i)          // 遍历 RuntimePoses[i].Animators 链式相乘，全量常驻求值
   4. Current = EvaluatePose(ActivePoseIndex)
      Target  = EvaluatePose(TargetPoseIndex)  （与 Active 相同时不重复求值）
      Final   = Blend(Current, Target, BlendAlpha)
@@ -133,23 +133,23 @@ Tick:
 ### 3.3 FWeaponPoseEntry
 
 - 类型：`USTRUCT`（**不是** UObject）
-- 职责：定义一种姿态，作为 config 的组合容器。本身**只存数据**，不参与运行时求值。
+- 职责：定义一种姿态，作为 params 的组合容器。本身**只存数据**，不参与运行时求值。
 
 | 成员 | 类型 | 说明 |
 | --- | --- | --- |
 | PoseName | `FName` | Pose 名，`SetTargetPose` 的查找键 |
-| Animators | `UPROPERTY(EditAnywhere) TArray<TInstancedStruct<FWeaponAnimatorParamsBase>>` | config 列表，第 0 个即基座（对应 FixedDelta 的 config） |
+| Animators | `UPROPERTY(EditAnywhere) TArray<TInstancedStruct<FWeaponAnimatorParamsBase>>` | params 列表，第 0 个即基座（对应 FixedDelta 的 params） |
 
-> 已移除 `Base` / `BaseRotation` / `Pivot`：基准位姿由放在首位的 FixedDelta animator（及其 config）提供，旋转中心以命名锚点下放到各 Animator。Pose 不持有任何运行时对象。
-> 运行时 animator 不在 Pose 里，而是由组件加载时按 config 生成到 `RuntimeAnimators`（与 `Poses` 平行、同顺序）。
+> 已移除 `Base` / `BaseRotation` / `Pivot`：基准位姿由放在首位的 FixedDelta animator（及其 params）提供，旋转中心以命名锚点下放到各 Animator。Pose 不持有任何运行时对象。
+> 运行时 animator 不在 Pose 里，而是由组件加载时按 params 生成到 `RuntimePoses`（与 `Poses` 平行、同顺序）。
 
 #### 输出规则（链式合成）
 
-Pose 不做加法，按数组顺序链式相乘（`UWeaponAnimComponent::EvaluatePose`）。求值时遍历的是 `RuntimeAnimators[PoseIndex]`（运行时 animator，与 config 数组同序）：
+Pose 不做加法，按数组顺序链式相乘（`UWeaponAnimComponent::EvaluatePose`）。求值时遍历的是 `RuntimePoses[PoseIndex].Animators`（运行时 animator，与 params 数组同序）：
 
 ```cpp
 FTransform Output = FTransform::Identity;
-for (const UWeaponAnimatorBase* Animator : RuntimeAnimators[PoseIndex])  // 数组靠前 = 更外层（父级）
+for (const UWeaponAnimatorBase* Animator : RuntimePoses[PoseIndex].Animators)  // 数组靠前 = 更外层（父级）
 {
     if (Animator) { Output = Animator->Evaluate(Spec) * Output; }
 }
@@ -227,31 +227,51 @@ FWeaponSwayParams::FWeaponSwayParams()
 读 DA 的 TInstancedStruct<FWeaponAnimatorParamsBase>
   → 取 Config.Get().AssociatedAnimatorClass
   → NewObject<UWeaponAnimatorBase>(this, AssociatedAnimatorClass)
-  → Animator->Init(Config)      // struct 作为只读数据副本传入
-  → 加入 RuntimeAnimators[i]    // UPROPERTY 持有
+  → Animator->Init(Params)      // struct 作为只读数据副本传入
+  → 加入 RuntimePoses[i].Animators    // UPROPERTY 持有
 ```
 
 ```cpp
-RuntimeAnimators.SetNum(Poses.Num());
-for (int32 i = 0; i < Poses.Num(); ++i)
+void UWeaponAnimComponent::LoadAnimDefinition()
 {
-    for (const TInstancedStruct<FWeaponAnimatorParamsBase>& Config : Poses[i].Animators)
+    // DA 是纯数据模板：整个 Pose 数组值拷贝（TInstancedStruct 拷贝的是 struct 本身）
+    if (AnimDefinition)
     {
-        const TSubclassOf<UWeaponAnimatorBase> Class = Config.Get().AssociatedAnimatorClass;
-        if (!Class) { continue; }                     // 加载期校验
-        UWeaponAnimatorBase* Animator = NewObject<UWeaponAnimatorBase>(this, Class);
-        Animator->Init(Config);
-        RuntimeAnimators[i].Add(Animator);
+        Poses = AnimDefinition->Poses;
     }
+    BuildRuntimeAnimators();
+}
+
+void UWeaponAnimComponent::BuildRuntimeAnimators()
+{
+    RuntimePoses.Reset();
+    RuntimePoses.SetNum(Poses.Num());
+
+    for (int32 PoseIndex = 0; PoseIndex < Poses.Num(); ++PoseIndex)
+    {
+        for (const TInstancedStruct<FWeaponAnimatorParamsBase>& Params : Poses[PoseIndex].Animators)
+        {
+            const FWeaponAnimatorParamsBase* ParamsBase = Params.GetPtr<FWeaponAnimatorParamsBase>();
+            if (!ParamsBase) { continue; }                       // 空条目
+            UClass* AnimatorClass = ParamsBase->AssociatedAnimatorClass.Get();
+            if (!AnimatorClass) { continue; }                    // 加载期校验
+
+            UWeaponAnimatorBase* Animator = NewObject<UWeaponAnimatorBase>(this, AnimatorClass);
+            Animator->Init(Params);                              // params 作为只读副本传入
+            RuntimePoses[PoseIndex].Animators.Add(Animator);
+        }
+    }
+    RebuildAnimatorCaches();                                     // 事件接口缓存一并重建
 }
 ```
 
 约束：
 
 - `AssociatedAnimatorClass` 必须可序列化到 DA（`UPROPERTY`），但不可手动编辑（`VisibleAnywhere`）。需在编辑器内实测：新增一个 `FWeaponSwayParams` 时 `AssociatedAnimatorClass` 是否自动填上。
-- 加载期需校验 `AssociatedAnimatorClass` 非空；如果希望更严，可校验 class 与 config 类型匹配（不过 1:1 写死下一般不会出错）。
-- config 传的是**值副本**，animator 不持指针，因此不依赖 `Poses` 数组的存活/重分配。
-- `Build.cs` 需加 `"StructUtils"` 依赖（`TInstancedStruct` / `FInstancedStruct`）。
+- 加载期需校验 `AssociatedAnimatorClass` 非空；如果希望更严，可校验 class 与 params 类型匹配（不过 1:1 写死下一般不会出错）。
+- `TInstancedStruct` 是 wrapper，**不是** `FInstancedStruct` 的子类：不能隐式转换，`Init` 参数要用 `const TInstancedStruct<FWeaponAnimatorParamsBase>&`。
+- params 传的是**值副本**，animator 不持指针，因此不依赖 `Poses` 数组的存活/重分配。
+- **不需要**额外模块：`TInstancedStruct` 在 5.6+ 属于 `CoreUObject`。
 - params struct 保留构造函数 → 任何地方都不要对它用 `{ a, b, c }` 初始化。
 
 ### 3.4 UWeaponAnimatorBase
@@ -267,7 +287,7 @@ for (int32 i = 0; i < Poses.Num(); ++i)
 | AnchorName | `FName` | 引用的预设锚点名（组件级 `Anchors`），解析为根/武器局部空间的一个点 |
 | Output | `FTransform` | 输出：本帧贡献。子类写未矫正的位移/旋转，基类 `Evaluate` 收尾做锚点矫正 |
 
-> config（策划参数）不在基类上：每个派生 animator 持有自己的 config 值副本，由 `Init()` 注入。
+> params（策划参数）不在基类上：每个派生 animator 持有自己的 params 值副本，由 `Init()` 注入。
 
 #### 合成公式（本类负责）
 
@@ -299,7 +319,7 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 | 接口 | 说明 |
 | --- | --- |
 | `Evaluate(Context)` | 每帧入口（非 `const`：会写 `Output` 及子类内部状态）。子类写出未矫正的 `Output`，末尾调用 `Super::Evaluate(Spec)`，基类完成锚点矫正并返回 `FTransform` |
-| `Init(Config)` | 加载期由组件调用。接收 `TInstancedStruct<FWeaponAnimatorParamsBase>`，子类 `GetPtr<具体Config>()` 后**存值副本**作为只读数据源（不持指针，避免依赖 config 数组生命周期） |
+| `Init(const TInstancedStruct<FWeaponAnimatorParamsBase>&)` | 加载期由组件调用。基类实现读取 `AnchorName`；子类 `GetPtr<具体Params>()` 后**存值副本**（`UPROPERTY() FWeaponXParams Params`）。不持指针，避免依赖 `Poses` 数组生命周期。子类 override 必须先调 `Super::Init` |
 | `FinalizeOutput()` | 计划中的非虚工具函数（由配置生成输出）。当前实现内联在基类 `Evaluate` 中，尚未拆出（待实现） |
 
 > 事件函数**不在基类**：基类只有 `Evaluate` / `Init` / 输出与工具函数。响应事件的 Animator 实现下节的能力接口，这样基类不会随着事件类型增长而膨胀。
@@ -308,7 +328,7 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 
 - 用 `Delta`（`FTransform`，仅 Location / Rotation）表达基准位姿，替代 `Base` / `BaseRotation`。
 - 放在 `Animators` **数组首位**即成为基座（链式合成中首位 = 最外层父变换）；没有额外的根标记字段。
-- 位姿参数来自它自己的 config struct（`FWeaponFixedDeltaConfig`，与 `UWeaponAnimator_FixedDelta` 1:1）。
+- 位姿参数来自它自己的 params struct（`FWeaponFixedDeltaParams`，与 `UWeaponAnimator_FixedDelta` 1:1）。
 - 校验只有一条：组件 `BeginPlay` 检查 Pose 的 `Animators` 非空。
 - 静态场景无状态：`Output = Delta` 后交给基类做锚点矫正。
 
@@ -447,42 +467,42 @@ void UWeaponAnimComponent::Fire()
 
 ## 5. 数据生命周期与内存
 
-### 5.1 config 值拷贝 + 加载期实例化
+### 5.1 params 值拷贝 + 加载期实例化
 
-- DA 里只有纯数据 config（`TInstancedStruct<FWeaponAnimatorParamsBase>`），**没有任何 UObject**，所以不需要 `DuplicateObject`。
-- 组件加载时把 `TArray<FWeaponPoseEntry>` 按值拷贝到自己的 `Poses`（或直接引用 DA 数据），然后遍历 config 生成运行时 animator：
+- DA 里只有纯数据 params（`TInstancedStruct<FWeaponAnimatorParamsBase>`），**没有任何 UObject**，所以不需要 `DuplicateObject`。
+- 组件加载时把 `TArray<FWeaponPoseEntry>` 按值拷贝到自己的 `Poses`（或直接引用 DA 数据），然后遍历 params 生成运行时 animator：
 
 ```
 for Config in Pose.Animators:
     Class    = Config.Get().AssociatedAnimatorClass
     Animator = NewObject<UWeaponAnimatorBase>(this, Class)
-    Animator->Init(Config)          // 只读数据副本
-    RuntimeAnimators[PoseIndex].Add(Animator)
+    Animator->Init(Params)          // 只读数据副本
+    RuntimePoses[PoseIndex].Animators.Add(Animator)
 ```
 
-- 非 config 的资产引用（`UCurveFloat` / `TSubclassOf` 等）仍然共享（资产本身不可变，无所谓副本）。
+- 非 params 的资产引用（`UCurveFloat` / `TSubclassOf` 等）仍然共享（资产本身不可变，无所谓副本）。
 
 ### 5.2 InstancedStruct 约束（关键）
 
 - `FWeaponPoseEntry::Animators` 是 `TArray<TInstancedStruct<FWeaponAnimatorParamsBase>>`，**不需要 `Instanced` 标记**（后者只针对 object 引用）。
 - 只能放 struct：`TInstancedStruct` / `FInstancedStruct` 不接受 UObject。
-- config struct 必须派生自 `FWeaponAnimatorParamsBase`，并在构造函数里写死 `AssociatedAnimatorClass`（1:1）。
+- params struct 必须派生自 `FWeaponAnimatorParamsBase`，并在构造函数里写死 `AssociatedAnimatorClass`（1:1）。
 - `UWeaponAnimatorBase` 不再需要 `EditInlineNew` / `DefaultToInstanced`（animator 由 `NewObject` 创建，不内联存于属性）。保留也无害，可后续清理。
-- 基座（`UWeaponAnimator_FixedDelta`）不需要单独字段：它就是 `Animators` 的第 0 个 config。
-- `Build.cs` 加 `"StructUtils"` 模块依赖。
+- 基座（`UWeaponAnimator_FixedDelta`）不需要单独字段：它就是 `Animators` 的第 0 个 params。
+- **不需要**额外模块：`TInstancedStruct` 在 5.6+ 属于 `CoreUObject`（`CoreUObject/Public/StructUtils/InstancedStruct.h`）。旧的实验性 `StructUtils` 插件已废弃（`DeprecatedEngineVersion: 5.5`），**不要**加，否则 UBT 报找不到模块。
 
 ### 5.3 GC
 
-- `AnimDefinition`、`RuntimeAnimators` 均须 `UPROPERTY` 持有。
-- 运行时 animator 以组件为 Outer，通过 `RuntimeAnimators` 的 UPROPERTY 链可达。
+- `AnimDefinition`、`RuntimePoses` 均须 `UPROPERTY` 持有。
+- 运行时 animator 以组件为 Outer，通过 `RuntimePoses` 的 UPROPERTY 链可达。
 - `Poses` 是纯值 struct 数组，不涉及 GC。
 
 ### 5.4 验证方法
 
 ```cpp
-check(RuntimeAnimators.Num() == Poses.Num());
-check(RuntimeAnimators[0].Num() == Poses[0].Animators.Num());
-check(RuntimeAnimators[0][0]->IsA(Poses[0].Animators[0].Get().AssociatedAnimatorClass));
+check(RuntimePoses.Num() == Poses.Num());
+check(RuntimePoses[0].Animators.Num() == Poses[0].Animators.Num());
+check(RuntimePoses[0].Animators[0]->IsA(Poses[0].Animators[0].Get().AssociatedAnimatorClass));
 check(Poses[0].Animators.Num() > 0);                  // Pose 不能是空的
 ```
 
@@ -514,7 +534,7 @@ check(Poses[0].Animators.Num() > 0);                  // Pose 不能是空的
 
 ### 6.1 已移植的 Animator（第一版）
 
-文件命名：`Public/Animators/WeaponAnimator_<Effect>.h`。**一个效果 = 一份 config struct（策划参数）+ 一个 animator UObject（逻辑 + 运行时状态）**，1:1 对应。不保留旧版那种 `TMap<FName, 配置>` + `SetXxx(Name)` 的运行时切换——那属于旧架构（单组件、只能靠换名字切状态）。新架构下：
+文件命名：`Public/Animators/WeaponAnimator_<Effect>.h`。**一个效果 = 一份 params struct（策划参数）+ 一个 animator UObject（逻辑 + 运行时状态）**，1:1 对应。不保留旧版那种 `TMap<FName, 配置>` + `SetXxx(Name)` 的运行时切换——那属于旧架构（单组件、只能靠换名字切状态）。新架构下：
 
 - 姿态/开镜/站姿差异 ⇒ **不同的 Pose**（各 Pose 里放各自配置的 Animator 实例）；
 - 连续变化（走/停、输入幅度）⇒ **由输入在这个 Animator 内部连续插值**，不做硬切换。
@@ -552,14 +572,15 @@ check(Poses[0].Animators.Num() > 0);                  // Pose 不能是空的
 - [ ] 建立核心类与 EvalSpec/Output 结构（含基座 Animator `UWeaponAnimator_FixedDelta`）
 - [ ] 建立事件能力接口（`WeaponAnimatorInterfaces.h`：Fire / Jump / Tilt）并让 Recoil / Jump / Tilt 实现
 - [ ] 组件实现 `RebuildAnimatorCaches()`（接口缓存）并在加载后重建；事件转发改为遍历缓存
-- [ ] 建立 `FWeaponAnimatorParamsBase` 体系（Sway/Bob/... 各一个 config struct，构造函数写死 `AssociatedAnimatorClass`）
-- [ ] 实现 `LoadAnimDefinition`：读 DA 的 config → `NewObject + Init` 生成 `RuntimeAnimators`，含非空/重名校验
-- [ ] 实现 `UWeaponAnimatorBase::Init` 与派生类的 config 副本缓存
-- [ ] `Build.cs` 加 `"StructUtils"` 依赖
+- [x] 建立 `FWeaponAnimatorParamsBase` 体系（7 个 params struct，构造函数写死 `AssociatedAnimatorClass`）
+- [x] 实现 `LoadAnimDefinition`（DA 值拷贝）+ `BuildRuntimeAnimators`（`NewObject + Init`，含空条目/缺类/重名校验）
+- [x] 实现 `UWeaponAnimatorBase::Init` 与派生类的 params 副本缓存
+- [x] 确认模块依赖：`TInstancedStruct` 在 5.6+ 属于 `CoreUObject`，无需额外模块
+- [x] 运行时 animator 与事件接口缓存接通（`RuntimePoses` / `RebuildAnimatorCaches`）
 - [ ] 实现 `UWeaponAnimatorBase` 的锚点矫正（基类 `Evaluate` 收尾，后续可拆为 `FinalizeOutput`）与组件级 `Anchors` 缓存
 - [ ] 实现 Pose Evaluate（仅链式相乘，靠前 = 更外层）
 - [ ] 实现 Component Tick 驱动 + Blend + 输出
-- [ ] 单元验证：config→animator 映射、公式边界情况、`AssociatedAnimatorClass` 默认值实测
+- [ ] 单元验证：params→animator 映射、公式边界情况、`AssociatedAnimatorClass` 默认值实测
 
 ### 里程碑 2：迁移三个 Animator 验证接口
 
@@ -601,8 +622,8 @@ check(Poses[0].Animators.Num() > 0);                  // Pose 不能是空的
 | Animator 事件族接口 | 已定 | 能力接口（Fire / Jump / Tilt），纯 native；组件加载时缓存接口列表，运行期零 Cast |
 | 查询方法归属 | 暂留具体类 | `GetCurrentRecoilOffset` / `GetCurrentTiltRoll` 等暂用 `UFUNCTION(BlueprintPure)`，待 ADSAlign 等消费者出现时再抽接口 |
 | 远程/模拟端 CMC 缺失 | 待处理 | 输入获取需 null 检查与降级 |
-| config / 逻辑分离 | 已定 | config 用 `TInstancedStruct`（值拷贝），逻辑用运行时 UObject（`NewObject + Init`）；不再 `DuplicateObject` |
-| config ↔ animator 关联 | 已定 | 1:1 写死在 config 的 `AssociatedAnimatorClass`，不加关联层；代价是后续变更需迁移 DA |
+| params / 逻辑分离 | 已定 | params 用 `TInstancedStruct`（值拷贝），逻辑用运行时 UObject（`NewObject + Init`）；不再 `DuplicateObject` |
+| params ↔ animator 关联 | 已定 | 1:1 写死在 params 的 `AssociatedAnimatorClass`，不加关联层；代价是后续变更需迁移 DA |
 | `AssociatedAnimatorClass` 默认值 | 待验证 | 需实测 `FInstancedStruct` 新增实例时派生构造函数是否自动填上默认类 |
-| 蓝图扩展 config | 已放弃 | config struct 无法 BP 派生，已确认不需要 |
-| `"StructUtils"` 依赖 | 待添加 | `Build.cs` 必须加，否则 `TInstancedStruct` 编译不过 |
+| 蓝图扩展 params | 已放弃 | params struct 无法 BP 派生，已确认不需要 |
+| `"StructUtils"` 依赖 | 已澄清（5.8） | 属于 `CoreUObject`，不要加旧实验模块；加了会 UBT 报错 |

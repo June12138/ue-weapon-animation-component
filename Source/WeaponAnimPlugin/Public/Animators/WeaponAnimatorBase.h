@@ -5,29 +5,9 @@
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
 #include "Animators/WeaponAnimEvalSpec.h"
-#include "Templates/SubclassOf.h"
+#include "Config/WeaponAnimatorParams.h"
+#include "StructUtils/InstancedStruct.h"
 #include "WeaponAnimatorBase.generated.h"
-
-class UWeaponAnimatorBase;
-
-/**
- * Params base for animator config structs.
- *
- * Each concrete params struct hardcodes the animator class it drives (1:1) in its own
- * constructor, so loading only has to read AssociatedAnimatorClass and instantiate it.
- * Note: declaring a base class and/or a constructor makes the struct no longer an aggregate,
- * so `FWeaponFooStruct{ a, b, c }` brace initialization stops compiling - construct it and
- * assign fields (or provide a defaulted value) instead.
- */
-USTRUCT(BlueprintType)
-struct FWeaponAnimatorParamsBase
-{
-	GENERATED_BODY()
-
-	/** Set by the concrete params constructor; cannot be edited in the editor */
-	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animator")
-	TSubclassOf<UWeaponAnimatorBase> AssociatedAnimatorClass;
-};
 
 /**
  * A single animation effect.
@@ -36,20 +16,35 @@ struct FWeaponAnimatorParamsBase
  * transform (Output) and the base Evaluate applies the pivot correction around the anchor
  * named by AnchorName (a point in rest weapon space). New effects therefore never deal with
  * anchor math, and Blueprint subclasses inherit the same behavior.
+ *
+ * Config lives in the params structs (FWeaponAnimatorParamsBase and its subclasses), which are
+ * plain data stored in the pose. Init copies that data into the animator once, when the
+ * component builds it; the animator itself only holds runtime state afterwards.
+ *
+ * Events are NOT declared here. An animator that reacts to something implements the matching
+ * capability interface instead (see WeaponAnimatorInterfaces.h), so this base stays limited to
+ * what every animator actually shares: evaluation and the transform it produces.
  */
 UCLASS(EditInlineNew, DefaultToInstanced, Blueprintable)
 class WEAPONANIMPLUGIN_API UWeaponAnimatorBase : public UObject
 {
 	GENERATED_BODY()
 public:
+	/**
+	 * Load-time entry point: receives this animator's params as a read-only copy.
+	 * Subclasses read their own params type out of it, must call Super::Init and should keep a
+	 * value copy of the params (do not cache a pointer into the pose array).
+	 */
+	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& Params);
+
 	/** Evaluated by the pose in array order (earlier = outer/parent) */
 	UFUNCTION(BlueprintCallable)
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec);
 
-	UPROPERTY(BlueprintReadOnly, EditDefaultsOnly)
+protected:
+	/** Resolved from the params at Init; used by Evaluate for the anchor correction */
 	FName AnchorName;
 
-protected:
 	/**
 	 * Frame-rate independent ease-out alpha shared by all ported legacy effects.
 	 * Same curve as UCPP_WeaponAnimComponent_OLD::SqrtAlpha: 1 - (1 - dt * Rate)^2.

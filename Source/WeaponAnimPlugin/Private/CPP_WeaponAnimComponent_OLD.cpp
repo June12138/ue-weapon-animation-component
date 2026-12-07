@@ -9,30 +9,6 @@
 #include "Kismet/KismetMathLibrary.h"
 #include "Math/UnrealMathUtility.h"
 
-namespace
-{
-	/**
-	 * Legacy aggregate-init replacement.
-	 *
-	 * FWeaponBobStruct now derives from FWeaponAnimatorParamsBase and has a constructor that
-	 * fills AssociatedAnimatorClass, so it is no longer an aggregate: `FWeaponBobStruct{ a, b, c }`
-	 * does not compile. Default-construct and assign instead.
-	 */
-	FWeaponBobStruct MakeBobParams(float Frequency, float LongitudeZ, float LongitudeY,
-	                               float Pitch, float Yaw, float NoiseFrequency, float NoiseLongitude)
-	{
-		FWeaponBobStruct Params;
-		Params.BobFrequencyMultiplier = Frequency;
-		Params.BobLongitudeZ = LongitudeZ;
-		Params.BobLongitudeY = LongitudeY;
-		Params.BobPitch = Pitch;
-		Params.BobYaw = Yaw;
-		Params.BobNoiseFrequencyMultiplier = NoiseFrequency;
-		Params.BobNoiseLongitude = NoiseLongitude;
-		return Params;
-	}
-}
-
 // Sets default values for this component's properties
 UCPP_WeaponAnimComponent_OLD::UCPP_WeaponAnimComponent_OLD()
 {
@@ -63,11 +39,11 @@ UCPP_WeaponAnimComponent_OLD::UCPP_WeaponAnimComponent_OLD()
 		5.f
 	});
 	//Bob模块默认值
-	BobStates.Add("IdleBob", MakeBobParams(0.75f, 1.f, 0.f, 3.f, 0.f, 1.f, 0.5f));
-	BobStates.Add("WalkBob", MakeBobParams(4.f, 3.f, 3.f, 3.f, 3.f, 1.f, 0.7f));
-	BobStates.Add("RunBob", MakeBobParams(8.f, 3.f, 3.f, 3.f, 3.f, 1.f, 0.7f));
-	BobStates.Add("IdleBobADS", MakeBobParams(1.f, 0.f, 0.f, 0.05f, 0.f, 1.f, 0.15f));
-	BobStates.Add("WalkBobADS", MakeBobParams(4.f, 0.f, 0.f, 0.1f, 0.2f, 1.f, 0.15f));
+	BobStates.Add("IdleBob", FWeaponBobStruct{0.75, 1.f, 0.f, 3, 0, 1, 0.5});
+	BobStates.Add("WalkBob", FWeaponBobStruct{4, 3, 3, 3, 3, 1, 0.7});
+	BobStates.Add("RunBob", FWeaponBobStruct{8, 3, 3, 3, 3, 1, 0.7});
+	BobStates.Add("IdleBobADS", FWeaponBobStruct{1, 0.f, 0.f, 0.05, 0, 1, 0.15});
+	BobStates.Add("WalkBobADS", FWeaponBobStruct{4, 0.f, 0.f, 0.1, 0.2, 1, 0.15});
 	//Sway模块默认值
 	SwayStates.Add("DefaultSway",FWeaponSwayStruct{5, 15, 5, 15});
 	SwayStates.Add("ADSSway", FWeaponSwayStruct{3, 0.3, 3, 0.3});

@@ -9,6 +9,19 @@
 #include "Config/WeaponAnimDefinition.h"
 #include "WeaponAnimComponent.generated.h"
 
+class UWeaponAnimatorBase;
+class UWeaponAnimDefinition;
+
+/** Runtime animators of one pose, parallel to FWeaponPoseEntry::Animators */
+USTRUCT()
+struct FWeaponPoseRuntime
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	TArray<TObjectPtr<UWeaponAnimatorBase>> Animators;
+};
+
 UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
 class WEAPONANIMPLUGIN_API UWeaponAnimComponent : public UActorComponent
 {
@@ -26,10 +39,27 @@ public:
 	// Called every frame
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType,
 	                           FActorComponentTickFunction* ThisTickFunction) override;
-	 // Poses of this weapon. Each entry is a name plus its chained animators; 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly)
+
+	/**
+	 * Optional data asset. When set, LoadAnimDefinition copies its poses into Poses; when empty,
+	 * the inline Poses below are used as-is.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WeaponAnim")
+	TObjectPtr<UWeaponAnimDefinition> AnimDefinition;
+
+	/**
+	 * Poses of this weapon. Each entry is a name plus its chained animator params; entries
+	 * earlier in a pose's animator array are outer transforms, so element 0 is the base.
+	 * Editing this at runtime requires calling LoadAnimDefinition again to rebuild animators.
+	 */
+	UPROPERTY(EditAnywhere, Category = "WeaponAnim")
 	TArray<FWeaponPoseEntry> Poses;
+
 private:
+	/** Animators instantiated from the params, one list per pose (same order as Poses) */
+	UPROPERTY()
+	TArray<FWeaponPoseRuntime> RuntimePoses;
+
 	// pose transition (indices into Poses, INDEX_NONE = none)
 	int32 ActivePoseIndex = INDEX_NONE;
 	int32 TargetPoseIndex = INDEX_NONE;
@@ -42,21 +72,29 @@ private:
 	int32 FindPoseIndex(FName PoseName) const;
 	/** Evaluates one pose entry, chaining its animators (earlier = outer) */
 	FTransform EvaluatePose(int32 PoseIndex);
+	/** Instantiates RuntimePoses from the params in Poses and validates them */
+	void BuildRuntimeAnimators();
 public:
-	UFUNCTION(BlueprintCallable)
+	/**
+	 * Copies the poses out of AnimDefinition (when set) and rebuilds the runtime animators.
+	 * Must be called again after Poses / the params are changed at runtime.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
 	void LoadAnimDefinition();
+
 	/**
 	 * Switch to the target pose
 	 * @param TransitionTime blend duration; <= 0 switches instantly
 	 */
-	UFUNCTION(BlueprintCallable)
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
 	void SetTargetPose(FName PoseName, float TransitionTime = 1.f);
+
 private:
 	// evaluation and output
 	FWeaponAnimEvalSpec EvalSpec;
 	void CollectInput();
 public:
-	UPROPERTY(BlueprintReadOnly, VisibleAnywhere)
+	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = "WeaponAnim")
 	FTransform OutputTransform;
 
 	// --- gameplay events, broadcast to every animator of every pose ---
@@ -80,13 +118,13 @@ private:
 	// --- event dispatch caches ---
 	// Built once whenever the animator set changes (RebuildAnimatorCaches), so broadcasting an
 	// event is a plain loop over the matching capability list with no Cast. The animators
-	// themselves are kept alive by the UPROPERTY on Poses, which makes the raw interface
-	// pointers safe; rebuild the caches whenever Poses / their animators are replaced.
+	// themselves are kept alive by the UPROPERTY on RuntimePoses, which makes the raw interface
+	// pointers safe; rebuild the caches whenever the animator set is rebuilt.
 	TArray<IWeaponFireAnimator*> FireAnimators;
 	TArray<IWeaponJumpAnimator*> JumpAnimators;
 	TArray<IWeaponTiltAnimator*> TiltAnimators;
 
-	/** Visits every animator of every pose and caches the capability interfaces it implements */
+	/** Visits every runtime animator and caches the capability interfaces it implements */
 	void RebuildAnimatorCaches();
 public:
 	// anchors

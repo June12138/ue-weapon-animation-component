@@ -25,27 +25,38 @@ struct FWeaponSwayStruct
 	float SwayPitchMax = 15.f;
 };
 
-/**
- * Weapon sway: rotates against the controller rotation delta, clamped by the profile and
- * smoothed with an interp rate.
- *
- * The profile is this animator's own config; per-stance or ADS variants are separate poses.
- */
-UCLASS()
-class WEAPONANIMPLUGIN_API UWeaponAnimator_Sway : public UWeaponAnimatorBase
+/** Sway animator params: the sway profile plus its smoothing rate */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponSwayParams : public FWeaponAnimatorParamsBase
 {
 	GENERATED_BODY()
-public:
-	UWeaponAnimator_Sway();
 
-	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
+	FWeaponSwayParams();
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sway")
 	FWeaponSwayStruct Sway;
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sway")
 	float SwayInterpolationRate = 5.f;
+};
+
+/**
+ * Weapon sway: rotates against the controller rotation delta, clamped by the profile and
+ * smoothed with an interp rate.
+ *
+ * The profile is this animator's own params; per-stance or ADS variants are separate poses.
+ */
+UCLASS()
+class WEAPONANIMPLUGIN_API UWeaponAnimator_Sway : public UWeaponAnimatorBase
+{
+	GENERATED_BODY()
+public:
+	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
+	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
 
 protected:
+	UPROPERTY()
+	FWeaponSwayParams Params;
+
 	FRotator CurrentSway = FRotator::ZeroRotator;
 };

@@ -3,33 +3,43 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Config/WeaponAnimatorParams.h"
 #include "Engine/DataAsset.h"
+#include "StructUtils/InstancedStruct.h"
 #include "WeaponAnimDefinition.generated.h"
 
-class UWeaponAnimatorBase;
-
-// One pose: a name plus its chained animators.
-USTRUCT(BlueprintType)
+/**
+ * One pose: a name plus its chained animator params.
+ *
+ * Chained composition: earlier elements are the outer (parent) transforms, so element 0 acts
+ * as the base of the pose. Animators are stored as params structs (pure data), so copying a
+ * pose is a plain value copy; the animator objects are created at load time.
+ *
+ * Deliberately not BlueprintType: TInstancedStruct is a C++-side container, so the pose is
+ * authored in the details panel only.
+ */
+USTRUCT()
 struct FWeaponPoseEntry
 {
 	GENERATED_BODY()
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pose")
+	UPROPERTY(EditAnywhere, Category = "Pose")
 	FName PoseName;
 
 	/** Chained composition: earlier elements are outer transforms; element 0 is the base */
-	UPROPERTY(EditAnywhere, Instanced, BlueprintReadOnly, Category = "Animators")
-	TArray<TObjectPtr<UWeaponAnimatorBase>> Animators;
+	UPROPERTY(EditAnywhere, Category = "Animators")
+	TArray<TInstancedStruct<FWeaponAnimatorParamsBase>> Animators;
 };
 
 /**
- * Animation config asset: a set of pose entries, used as a read-only template.
+ * Animation config asset: a set of pose entries. Pure data, used as a read-only template by
+ * UWeaponAnimComponent::LoadAnimDefinition.
  */
 UCLASS()
 class WEAPONANIMPLUGIN_API UWeaponAnimDefinition : public UDataAsset
 {
 	GENERATED_BODY()
 public:
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly)
+	UPROPERTY(EditDefaultsOnly, Category = "Poses")
 	TArray<FWeaponPoseEntry> Poses;
 };

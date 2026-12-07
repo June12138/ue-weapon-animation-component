@@ -4,11 +4,15 @@
 #include "Animators/WeaponAnimator_Recoil.h"
 
 #include "Curves/CurveFloat.h"
+#include "StructUtils/InstancedStruct.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimRecoil, Log, All);
 
-UWeaponAnimator_Recoil::UWeaponAnimator_Recoil()
+FWeaponRecoilParams::FWeaponRecoilParams()
 {
+	// 1:1 association, read back by the component when it builds the animator
+	AssociatedAnimatorClass = UWeaponAnimator_Recoil::StaticClass();
+
 	// Defaults ported from UCPP_WeaponAnimComponent_OLD
 	Recoil.RecoilOffset = FVector(-1.f, 0.f, 0.f);
 	Recoil.RecoilOffsetJitter = FVector(1.f, 1.f, 0.5f);
@@ -20,9 +24,19 @@ UWeaponAnimator_Recoil::UWeaponAnimator_Recoil()
 	Recoil.RecoilGradualOffsetRecoverRate = 5.f;
 }
 
+void UWeaponAnimator_Recoil::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
+{
+	Super::Init(InParams);
+
+	if (const FWeaponRecoilParams* Loaded = InParams.GetPtr<FWeaponRecoilParams>())
+	{
+		Params = *Loaded;
+	}
+}
+
 void UWeaponAnimator_Recoil::OnFire()
 {
-	if (!RecoilCurve)
+	if (!Params.RecoilCurve)
 	{
 		if (!bWarnedMissingCurve)
 		{
@@ -33,8 +47,8 @@ void UWeaponAnimator_Recoil::OnFire()
 		return;
 	}
 
-	KickTarget = JitterVector(Recoil.RecoilOffset, Recoil.RecoilOffsetJitter);
-	KickRotationTarget = JitterVector(Recoil.RecoilRotationOffset, Recoil.RecoilRotationOffsetJitter);
+	KickTarget = JitterVector(Params.Recoil.RecoilOffset, Params.Recoil.RecoilOffsetJitter);
+	KickRotationTarget = JitterVector(Params.Recoil.RecoilRotationOffset, Params.Recoil.RecoilRotationOffsetJitter);
 	CurrentRecoilTime = 0.f;
 	bIsPlayingRecoil = true;
 
@@ -46,23 +60,23 @@ FTransform UWeaponAnimator_Recoil::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	const float DeltaTime = Spec.DeltaTime;
 
-	if (bIsPlayingRecoil && RecoilCurve)
+	if (bIsPlayingRecoil && Params.RecoilCurve)
 	{
-		CurrentRecoilTime = FMath::Clamp(CurrentRecoilTime + DeltaTime, 0.f, RecoilAnimTime);
+		CurrentRecoilTime = FMath::Clamp(CurrentRecoilTime + DeltaTime, 0.f, Params.RecoilAnimTime);
 
-		const float Alpha = RecoilCurve->GetFloatValue(
-			CurrentRecoilTime / FMath::Max(RecoilAnimTime, KINDA_SMALL_NUMBER));
+		const float Alpha = Params.RecoilCurve->GetFloatValue(
+			CurrentRecoilTime / FMath::Max(Params.RecoilAnimTime, KINDA_SMALL_NUMBER));
 
 		CurrentRecoilOffset = FMath::Lerp(FVector::ZeroVector, KickTarget, Alpha);
 		const FVector RotationVector = FMath::Lerp(FVector::ZeroVector, KickRotationTarget, Alpha);
 		RecoilRotation = FRotator(RotationVector.X, RotationVector.Y, RotationVector.Z);
 
 		// Progressive part keeps building during the kick, then recovers once it is over
-		const float GradualAlpha = ComputeInterpAlpha(DeltaTime, Recoil.RecoilGradualOffsetInterpolationRate);
-		CurrentRecoilGradualOffset = FMath::Lerp(CurrentRecoilGradualOffset, Recoil.RecoilGradualOffset, GradualAlpha);
-		CurrentRecoilGradualRotation = FMath::Lerp(CurrentRecoilGradualRotation, Recoil.RecoilGradualRotationOffset, GradualAlpha);
+		const float GradualAlpha = ComputeInterpAlpha(DeltaTime, Params.Recoil.RecoilGradualOffsetInterpolationRate);
+		CurrentRecoilGradualOffset = FMath::Lerp(CurrentRecoilGradualOffset, Params.Recoil.RecoilGradualOffset, GradualAlpha);
+		CurrentRecoilGradualRotation = FMath::Lerp(CurrentRecoilGradualRotation, Params.Recoil.RecoilGradualRotationOffset, GradualAlpha);
 
-		if (CurrentRecoilTime >= RecoilAnimTime)
+		if (CurrentRecoilTime >= Params.RecoilAnimTime)
 		{
 			bIsPlayingRecoil = false;
 			CurrentRecoilTime = 0.f;
@@ -70,7 +84,7 @@ FTransform UWeaponAnimator_Recoil::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	}
 	else
 	{
-		const float RecoverAlpha = ComputeInterpAlpha(DeltaTime, Recoil.RecoilGradualOffsetRecoverRate);
+		const float RecoverAlpha = ComputeInterpAlpha(DeltaTime, Params.Recoil.RecoilGradualOffsetRecoverRate);
 		CurrentRecoilGradualOffset = FMath::Lerp(CurrentRecoilGradualOffset, FVector::ZeroVector, RecoverAlpha);
 		CurrentRecoilGradualRotation = FMath::Lerp(CurrentRecoilGradualRotation, FRotator::ZeroRotator, RecoverAlpha);
 	}

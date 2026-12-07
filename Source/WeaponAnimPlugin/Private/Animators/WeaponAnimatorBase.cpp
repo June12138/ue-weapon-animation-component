@@ -4,6 +4,18 @@
 #include "Animators/WeaponAnimatorBase.h"
 #include "WeaponAnimComponent.h"
 #include "Animators/WeaponAnimEvalSpec.h"
+#include "Config/WeaponAnimatorParams.h"
+#include "StructUtils/InstancedStruct.h"
+
+void UWeaponAnimatorBase::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& Params)
+{
+	// Params is one of the FWeaponAnimatorParamsBase subclasses; read the shared part here and
+	// let subclasses read their own fields in their override (which must call Super::Init).
+	if (const FWeaponAnimatorParamsBase* BaseParams = Params.GetPtr<FWeaponAnimatorParamsBase>())
+	{
+		AnchorName = BaseParams->AnchorName;
+	}
+}
 
 float UWeaponAnimatorBase::ComputeInterpAlpha(float DeltaTime, float Rate)
 {

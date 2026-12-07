@@ -3,30 +3,13 @@
 
 #include "Animators/WeaponAnimator_Bob.h"
 
-FWeaponBobStruct::FWeaponBobStruct()
+#include "StructUtils/InstancedStruct.h"
+
+FWeaponBobParams::FWeaponBobParams()
 {
-	// 1:1 hardcoded association, read back by the component when it builds the animator
+	// 1:1 association, read back by the component when it builds the animator
 	AssociatedAnimatorClass = UWeaponAnimator_Bob::StaticClass();
-}
 
-namespace
-{
-	FWeaponBobStruct BlendBobProfiles(const FWeaponBobStruct& A, const FWeaponBobStruct& B, float Alpha)
-	{
-		FWeaponBobStruct Result;
-		Result.BobFrequencyMultiplier = FMath::Lerp(A.BobFrequencyMultiplier, B.BobFrequencyMultiplier, Alpha);
-		Result.BobLongitudeY = FMath::Lerp(A.BobLongitudeY, B.BobLongitudeY, Alpha);
-		Result.BobLongitudeZ = FMath::Lerp(A.BobLongitudeZ, B.BobLongitudeZ, Alpha);
-		Result.BobPitch = FMath::Lerp(A.BobPitch, B.BobPitch, Alpha);
-		Result.BobYaw = FMath::Lerp(A.BobYaw, B.BobYaw, Alpha);
-		Result.BobNoiseFrequencyMultiplier = FMath::Lerp(A.BobNoiseFrequencyMultiplier, B.BobNoiseFrequencyMultiplier, Alpha);
-		Result.BobNoiseLongitude = FMath::Lerp(A.BobNoiseLongitude, B.BobNoiseLongitude, Alpha);
-		return Result;
-	}
-}
-
-UWeaponAnimator_Bob::UWeaponAnimator_Bob()
-{
 	// Defaults ported from UCPP_WeaponAnimComponent_OLD
 	IdleProfile.BobFrequencyMultiplier = 0.75f;
 	IdleProfile.BobLongitudeZ = 1.f;
@@ -45,14 +28,40 @@ UWeaponAnimator_Bob::UWeaponAnimator_Bob()
 	MoveProfile.BobNoiseLongitude = 0.7f;
 }
 
+void UWeaponAnimator_Bob::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
+{
+	Super::Init(InParams);
+
+	if (const FWeaponBobParams* Loaded = InParams.GetPtr<FWeaponBobParams>())
+	{
+		Params = *Loaded;
+	}
+}
+
+namespace
+{
+	FWeaponBobStruct BlendBobProfiles(const FWeaponBobStruct& A, const FWeaponBobStruct& B, float Alpha)
+	{
+		FWeaponBobStruct Result;
+		Result.BobFrequencyMultiplier = FMath::Lerp(A.BobFrequencyMultiplier, B.BobFrequencyMultiplier, Alpha);
+		Result.BobLongitudeY = FMath::Lerp(A.BobLongitudeY, B.BobLongitudeY, Alpha);
+		Result.BobLongitudeZ = FMath::Lerp(A.BobLongitudeZ, B.BobLongitudeZ, Alpha);
+		Result.BobPitch = FMath::Lerp(A.BobPitch, B.BobPitch, Alpha);
+		Result.BobYaw = FMath::Lerp(A.BobYaw, B.BobYaw, Alpha);
+		Result.BobNoiseFrequencyMultiplier = FMath::Lerp(A.BobNoiseFrequencyMultiplier, B.BobNoiseFrequencyMultiplier, Alpha);
+		Result.BobNoiseLongitude = FMath::Lerp(A.BobNoiseLongitude, B.BobNoiseLongitude, Alpha);
+		return Result;
+	}
+}
+
 FTransform UWeaponAnimator_Bob::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	// The input magnitude is the blend alpha: 0 = idle profile, 1 = move profile
 	const FVector2D Input2D(Spec.InputVector.X, Spec.InputVector.Y);
 	const float MoveSize = FMath::Clamp(static_cast<float>(Input2D.Size()), 0.f, 1.f);
-	BlendAlpha = FMath::FInterpTo(BlendAlpha, MoveSize, Spec.DeltaTime, BlendInterpolationRate);
+	BlendAlpha = FMath::FInterpTo(BlendAlpha, MoveSize, Spec.DeltaTime, Params.BlendInterpolationRate);
 
-	const FWeaponBobStruct Profile = BlendBobProfiles(IdleProfile, MoveProfile, BlendAlpha);
+	const FWeaponBobStruct Profile = BlendBobProfiles(Params.IdleProfile, Params.MoveProfile, BlendAlpha);
 
 	const float Time = Spec.Time;
 	const float Horizontal = FMath::Sin(Time * Profile.BobFrequencyMultiplier * 2.f + PI * 0.25f);
@@ -73,8 +82,8 @@ FTransform UWeaponAnimator_Bob::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	const FVector TargetOffset(0.f, Y, Z);
 	const FRotator TargetRotation(Pitch, Yaw, 0.f);
 
-	CurrentBobOffset = FMath::Lerp(CurrentBobOffset, TargetOffset, ComputeInterpAlpha(Spec.DeltaTime, BobInterpolationRate));
-	CurrentBobRotation = FMath::Lerp(CurrentBobRotation, TargetRotation, ComputeInterpAlpha(Spec.DeltaTime, BobRotationInterpolationRate));
+	CurrentBobOffset = FMath::Lerp(CurrentBobOffset, TargetOffset, ComputeInterpAlpha(Spec.DeltaTime, Params.BobInterpolationRate));
+	CurrentBobRotation = FMath::Lerp(CurrentBobRotation, TargetRotation, ComputeInterpAlpha(Spec.DeltaTime, Params.BobRotationInterpolationRate));
 
 	Output = FTransform(CurrentBobRotation, CurrentBobOffset, FVector::OneVector);
 	return Super::Evaluate(Spec);
