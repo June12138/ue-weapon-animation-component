@@ -12,7 +12,7 @@
 
 - 父类：ActorComponent
 - 职责：驱动求值、管理 Pose 切换与 Blend、对外输出最终 Transform
-- 共享时间源：组件持有全局 `DeltaTime` / `ElapsedTime`，所有 Animator 使用同一时钟，保证相位同步
+- **没有共享时钟**：组件只提供 `DeltaTime`，相位连续型效果各自积分自己的相位（见下面 Bob 那节）
 
 ### 求值流程
 
@@ -42,7 +42,6 @@ Component.Tick
 | float | PoseTransitionAlpha | 0~1，线性推进（`PoseTransitionRate = 1 / TransitionTime`） |
 | FTransform | TransitionFromTransform | 过渡开始时冻结的输出快照，作为 Blend 源 |
 | bool | bIsTransitioning | 是否正在过渡 |
-| double | ElapsedTime | 共享累计时间（用 double，长会话不丢精度） |
 | FWeaponAnimEvalSpec | EvalSpec | 每帧组装，下发给 Pose |
 | `TMap<FName, FVector>` | Anchors | 预设锚点表（根/武器局部空间），Animator 按名字引用 |
 
@@ -298,9 +297,8 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 
 - **纯 native 接口**（`UINTERFACE(MinimalAPI)`，不加 `BlueprintType` / 不加 `UFUNCTION`）：params 只走 C++，无蓝图扩展需求。
 - 类声明写成 `class UWeaponAnimator_X : public UWeaponAnimatorBase, public IWeaponXAnimator`，UHT 会自动登记接口。
-- 查询类方法（`GetCurrentRecoilOffset`、`GetCurrentRecoilRotation`、`GetCurrentTiltRoll`、`GetTiltDirection`、`GetJumpState`）**留在具体类上**（`UFUNCTION(BlueprintPure)`），组件层提供转发：`GetCameraRoll()` / `GetRecoilOffset()` / `GetRecoilRotation()`，按 Blend alpha 在 Active / Target 两个 Pose 之间插值。
-- **Tilt 的 roll 会被应用两次的风险**：Tilt animator 既把 roll 写进武器 Transform，又通过 `GetCameraRoll()` 暴露给相机侧。相机消费者必须**二选一**，不能叠加（旧组件只 roll 相机）。
-- 副作用（后坐镜头震动 / 力反馈）仍然没有通道：animator 只能产出 Transform，需要组件提供播放钩子。
+- **组件只有「输出一个 Transform」这一条通道**，没有任何副作用通道：镜头震动、力反馈、相机 roll、瞄具对齐全部没有实现，相关的接口也一并删掉了（不做半吊子的接线）。等有设计方案了再加。
+- 因此 Animator 上也不保留「给外部读」的查询 getter（原来的 `GetCurrentRecoilOffset` / `GetCurrentRecoilRotation` / `GetCurrentTiltRoll` 已删）；只留纯状态查询（`GetTiltDirection` / `GetJumpState`）。
 - 新增一个事件族 = 新增一个接口 + 组件加一个缓存数组和一个转发函数；基类和已有 Animator 完全不动。
 
 ## 基座 Animator：UWeaponAnimator_FixedDelta
@@ -335,13 +333,14 @@ NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
 
 | 字段 | 说明 |
 | --- | --- |
-| Time | 共享累计时间（秒），自组件开始 Tick 起累加。**只作为绝对时钟备用**；相位连续型效果必须自己用 `DeltaTime` 积分相位 |
 | DeltaTime | 帧间隔 |
 | ControlRotationDelta | Aim 朝向的每帧变化量，**已归一化到 60 Hz 参考帧**（度 / (1/60 s)） |
 | InputVector | 移动意图，**aim 空间**：X = 前、Y = 右、Z = 上，幅度 ≤ 1 |
 | AnimComponent | 求值所属组件，仅用于解析锚点 |
 
 不放状态类信息：站姿 / 开镜 / 型号预设属于 Pose；速度比、混合权重等派生量由需要它的 Animator 自己算。
+
+**没有共享时钟**：原本有一个 `Time`（共享累计时间）字段，但 Bob 改成相位积分后就没有消费者了，已删除。相位连续型效果一律自己用 `DeltaTime` 积分相位 —— 这也是正确做法（见上面 Bob 那节）。
 
 **`ControlRotationDelta` 的归一化**：原始的每帧朝向差会随帧率升高而变小，同样的甩枪速度在 144 Hz 下只有 30 Hz 的 1/5，Sway 幅度会差好几倍。组件在 `CollectInput` 里乘 `60 * DeltaTime` 把它折算回 60 Hz 的等价量，这样既有的 `SwayYawMultiplier` / `SwayYawMax` 调参**不用改**就能在任意帧率下保持一致。**不要再除一次 `DeltaTime`**。
 
@@ -362,14 +361,15 @@ NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
 | 位移与旋转的合成位置 | 已定：绕锚点矫正在 Animator 的 `Evaluate`（基类收尾，子类调 `Super`），Pose 只做**链式相乘**（无 `Σ` / `Π`） |
 | 链式顺序依赖 | 已定：数组靠前 = 更外层（父级）。靠前的 Animator 旋转会带动靠后的位移（二阶量）；大幅旋转放到基座上 |
 | 位移随旋转转动 | 已定：效果层随**根旋转**转动；根位移本身不被旋转，因此旧组件的 Base 数值可直接迁移，无需重调 |
-| 瞄具对齐（旧 ADSCorrection） | 锚点只覆盖“旋转导致瞄具偏移”的部分；瞄具落点的平移补偿需要独立的 ADSAlignAnimator（待补） |
+| 瞄具对齐（旧 ADSCorrection） | **已定：整块废除**。锚点（pivot）机制就是它的替代品 —— 不希望某个效果影响准星位置，就把准星位置配成该效果的 pivot，锚点矫正会让该点保持不动。不需要 `ADSAlignAnimator`，也不需要 Blend 之后的 post-chain 钩子。**注意**：锚点只覆盖旋转带来的位移，平移类偏移（bob / sway / movement offset）不补偿，所以瞄准 Pose 要用更小的幅度 |
 | 基座识别 | 已定：不加根字段/标记，数组第 0 个即基座；`BuildRuntimeAnimators` 只检查 Pose 非空 / 名字非空且不重复 |
 | 同一 Pose 每帧重复求值 | 已修：`EvaluateAllPoses()` 单次循环求值全部 Pose，每帧各一次（否则 Bob/Sway 会跑 2 倍速） |
 | 休眠 Pose 的状态 | 已修：全量常驻求值后不再有「休眠 Pose」——事件广播与状态积分始终同步，切 Pose 不再重放陈旧 kick |
 | 过渡被打断时的跳变 | 已修：`SetTargetPose` 冻结当前 `OutputTransform` 作为 Blend 源，中途再切换从屏幕当前画面继续 |
 | 配置与逻辑的承载方式 | 已定：params 用 `TInstancedStruct`（纯数据，值拷贝），逻辑用运行时 UObject（`NewObject + Init`）；不再需要 `DuplicateObject` |
 | 事件分发方式 | 已定：按能力族拆成纯 C++ 接口（Fire / Jump / Tilt），基类不声明任何事件；组件加载时缓存接口列表，运行期零 Cast |
-| 查询方法归属 | 留在具体类（`UFUNCTION(BlueprintPure)`），组件层转发 `GetCameraRoll()` / `GetRecoilOffset()` / `GetRecoilRotation()`；等出现实现无关的消费者时再抽接口 |
+| 副作用通道 | **已定：整块不做**。组件只输出 Transform；镜头震动 / 力反馈 / 相机 roll / 瞄具对齐全部不实现，接口也删干净，等有设计再加 |
+| 查询方法归属 | 只留纯状态查询（`GetTiltDirection` / `GetJumpState`）；给外部消费者用的 getter 一律不留，因为组件层没有对应的通道 |
 | params 与 animator 的关联 | 已定：1:1 写死在 params struct 的 `AssociatedAnimatorClass` 中，不加额外关联层；代价是后续变更需迁移 DA |
 | `AssociatedAnimatorClass` 序列化 | **已验证通过**：UHT 生成 `UScriptStruct::TCppStructOps<T>`，`Construct` 走 `::new (Dest) CppStruct()`（`Class.h`），`WithZeroConstructor` 默认 false，因此用户默认构造函数会跑。`FInstancedStruct::InitializeAs` 的两条路径（类型不匹配 → `Reset()` + `InitializeStruct`；类型匹配且无内存 → `ClearScriptStruct`）都会重新构造 ⇒ 编辑器里新增 params 会自动填上类 |
 | params struct 不能再 brace-init | 已踩坑：有基类/构造函数后不再是 aggregate；旧代码的 `{ a, b, c }` 需改为逐字段赋值 |

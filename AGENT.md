@@ -31,6 +31,7 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
   - `L + (Q·A - A)` is wrong (anchor drifts, weapon snaps the other way).
   - `A + Q·(L - A)` is wrong for base animators (their own offset would orbit the origin).
 - **Rigid transforms only:** force `Scale3D` to 1; `Delta`/`Output` scale is ignored.
+- **The pivot replaces `ADSCorrection`.** An effect that must not move the sight (or any other reference point) configures that point as its `AnchorName`; the pivot correction `L' = L + (A − Q·A)` keeps it fixed. This covers the rotation part; translation offsets (bob / sway / movement offset) are still not compensated, so an aiming pose must use smaller amplitudes.
 - **Every pose is evaluated exactly once per frame, and every pose is evaluated every frame.** All poses stay warm (recoil / bob / jump state keeps integrating), so switching never pops and events reach animators that actually integrate them. Evaluating a pose twice advances stateful animators at double speed; evaluating it only while it is blended freezes its state and replays a stale kick on activation.
 - **Blend the final transform only:** `FMath::Lerp` + `FQuat::Slerp` (see `UWeaponAnimComponent::BlendTransforms`). Do not use `FTransform::BlendWith` — it uses `FastLerp` and also interpolates scale.
 - **Pose transitions blend from a frozen snapshot.** `SetTargetPose` freezes the current `OutputTransform` into `TransitionFromTransform` and blends from that, so switching again mid-transition continues from what is on screen instead of jumping back.
@@ -57,7 +58,7 @@ Config structs live in the header of the animator that uses them (no separate `*
 
 Each animator owns exactly one config (+ its own runtime state). Never reintroduce `TMap<FName, Config>` + `SetXxx(Name)` runtime switching: stance/ADS variants are **separate poses**, and continuous variation (idle vs moving, amplitude) is **interpolated from the input inside the animator**.
 
-`FWeaponAnimEvalSpec` stays minimal: `Time`, `DeltaTime`, `ControlRotationDelta`, `InputVector`, `AnimComponent`. Do not add state-like fields (aiming flags, stance, speed) — that is pose data, or something the animator derives itself.
+`FWeaponAnimEvalSpec` stays minimal: `DeltaTime`, `ControlRotationDelta`, `InputVector`, `AnimComponent`. Do not add state-like fields (aiming flags, stance, speed) — that is pose data, or something the animator derives itself. There is **no shared clock**: phase-continuous effects integrate their own phase from `DeltaTime`, so do not add a `Time` field back.
 
 **Input space:** `InputVector` is in **aim space** (X = forward, Y = right). The component unrotates the CMC's world-space `GetLastInputVector()` by the aim yaw; never feed a world-space vector straight into an animator. `ControlRotationDelta` is already rescaled to a 60 Hz reference frame, so effect amplitude does not depend on the real frame rate — do not divide it by `DeltaTime` again.
 
@@ -74,11 +75,9 @@ Event entry points live on `UWeaponAnimComponent` (`Fire`, `JumpStart`, `JumpMid
 ## Deferred / known gaps
 
 - `FWeaponAnimEvalSpec` carries `AnimComponent` so animators can resolve anchors — a layering inversion. Plan: cache resolved anchors on load.
-- Recoil camera shake / force feedback have no channel (animators only produce transforms). The query side is done: `UWeaponAnimComponent::GetCameraRoll()` / `GetRecoilOffset()` / `GetRecoilRotation()` forward to the tilt / recoil animators of the blended poses. Playing a shake still needs a component-level hook.
-- Tilt applies its roll to the weapon transform **and** exposes it through `GetCameraRoll()`. A camera consumer must apply one or the other, not both.
-- ADS is pose switching only; there is no ADS state in the eval spec and no `ADSCorrection` equivalent yet.
-- `ADSCorrection` (sight position compensation) is not implemented: it needs the composed pose output, so it must run after pose evaluation + blending, not as an animator. A chained animator at index 0 is evaluated *first* and therefore cannot see the composed result — this needs a post-chain hook on the component.
-- Anchors only cover rotation. The old `ADSCorrection` (sight position compensation) needs a dedicated `ADSAlignAnimator`.
+- **No side-effect channel at all.** The component only ever outputs one transform. Camera shake, force feedback, camera roll, sight alignment — all of it is gone for now, and the code that would have carried it has been removed rather than left half-wired. Add a channel when there is a design for it, not before.
+- ADS is pose switching only; there is no ADS state in the eval spec.
+- **`ADSCorrection` is dead on purpose.** The anchor (pivot) mechanism replaces it: an effect that should not move the sight gets the sight position as its pivot, and the pivot correction keeps that point fixed. No `ADSAlignAnimator`, no post-blend hook.
 - **No editor preview:** animators are only built in `BeginPlay` / `LoadAnimDefinition` and the component does not tick in editor, so tuning curves requires PIE. `OnConstruction` build + `bTickInEditor` is the next big usability item.
 - **No content assets yet:** `Content/` has no `UWeaponAnimDefinition` and `BP_WeaponAnimComponent` still derives from the old component, so the new system has not been exercised in editor / PIE.
 - The `CPP_WeaponAnimComponent` → `CPP_WeaponAnimComponent_OLD` rename has no `CoreRedirects` entry; existing assets referencing the old class name need manual migration.

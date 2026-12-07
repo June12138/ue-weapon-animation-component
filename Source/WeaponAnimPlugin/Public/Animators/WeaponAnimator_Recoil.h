@@ -46,7 +46,13 @@ struct WEAPONANIMPLUGIN_API FWeaponRecoilStruct
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil")
 	float RecoilGradualOffsetRecoverRate = 5.f;
 
-	/** Not used yet: playing it needs a side-effect channel on the component */
+	/**
+	 * Camera shake played on every shot.
+	 *
+	 * Only the legacy component (UCPP_WeaponAnimComponent_OLD) plays it: the new animators have
+	 * no side-effect channel, so the new component ignores this field. It stays until the legacy
+	 * component is deleted.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil", meta = (AllowAbstract = "false"))
 	TSubclassOf<UCameraShakeBase> RecoilCameraShakeClass;
 };
@@ -94,13 +100,6 @@ public:
 
 	/** IWeaponFireAnimator */
 	virtual void OnFire() override;
-
-	/** Total offset produced by the kick and the gradual part (used by sight alignment) */
-	UFUNCTION(BlueprintPure, Category = "Recoil")
-	FVector GetCurrentRecoilOffset() const { return CurrentRecoilOffset + CurrentRecoilGradualOffset; }
-
-	UFUNCTION(BlueprintPure, Category = "Recoil")
-	FRotator GetCurrentRecoilRotation() const { return RecoilRotation + CurrentRecoilGradualRotation; }
 
 protected:
 	UPROPERTY()

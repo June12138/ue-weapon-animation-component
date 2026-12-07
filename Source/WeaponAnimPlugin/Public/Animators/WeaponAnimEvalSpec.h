@@ -14,21 +14,15 @@ class UWeaponAnimComponent;
  * Deliberately small: anything state-like (stance, ADS, weapon specific presets) belongs to
  * the pose, and anything derived (speed ratios, blended weights) is computed by the animator
  * that needs it from these raw inputs.
+ *
+ * There is no shared clock: phase-continuous effects integrate their own phase from DeltaTime,
+ * because a phase computed from an absolute time shifts whenever the effect's own parameters
+ * change (see UWeaponAnimator_Bob).
  */
 USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponAnimEvalSpec
 {
 	GENERATED_BODY()
-
-	/**
-	 * Shared accumulated time (seconds) since the component started ticking.
-	 *
-	 * Kept for effects that want an absolute clock. Phase-continuous effects (bob) must NOT
-	 * derive their phase from this: they integrate their own phase from DeltaTime, otherwise a
-	 * blended frequency shifts the whole waveform by Time * dFrequency.
-	 */
-	UPROPERTY(BlueprintReadWrite, Category = "AnimEval")
-	float Time = 0.f;
 
 	/** Frame delta */
 	UPROPERTY(BlueprintReadWrite, Category = "AnimEval")

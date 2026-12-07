@@ -33,10 +33,8 @@ struct WEAPONANIMPLUGIN_API FWeaponTiltParams : public FWeaponAnimatorParamsBase
  * pushed in through OnTiltChanged (no toggling logic hidden in the animator).
  *
  * The legacy version applied the offset and the roll to CameraRoot, i.e. camera space. This
- * animator only produces the weapon transform; a camera consumer can read
- * UWeaponAnimComponent::GetCameraRoll() and apply the roll itself. Note that the roll is
- * applied to the weapon as well, so a camera consumer should pick one of the two rather than
- * stacking both.
+ * animator only produces the weapon transform; the camera side is left to the consumer that
+ * drives it.
  */
 UCLASS()
 class WEAPONANIMPLUGIN_API UWeaponAnimator_Tilt : public UWeaponAnimatorBase, public IWeaponTiltAnimator
@@ -53,9 +51,6 @@ public:
 	/** -1 = left, 0 = none, 1 = right */
 	UFUNCTION(BlueprintPure, Category = "Tilt")
 	int32 GetTiltDirection() const { return TiltDirection; }
-
-	UFUNCTION(BlueprintPure, Category = "Tilt")
-	float GetCurrentTiltRoll() const { return CurrentTiltRoll; }
 
 protected:
 	UPROPERTY()

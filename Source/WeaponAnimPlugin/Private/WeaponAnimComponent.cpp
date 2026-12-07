@@ -4,8 +4,6 @@
 #include "WeaponAnimComponent.h"
 
 #include "Animators/WeaponAnimatorBase.h"
-#include "Animators/WeaponAnimator_Recoil.h"
-#include "Animators/WeaponAnimator_Tilt.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
@@ -120,22 +118,18 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 
 			UClass* AnimatorClass = ParamsBase->AssociatedAnimatorClass.Get();
 
-			if (!AnimatorClass)
+			// The class has to be a concrete animator. TSubclassOf only guarantees the type at
+			// compile time: a value loaded from an asset is not checked against the meta class, so
+			// a damaged asset can hold null, an abstract class (NewObject on one is a hard check
+			// failure in Development) or an unrelated class (a bad cast down to the animator).
+			if (!AnimatorClass
+				|| !AnimatorClass->IsChildOf(UWeaponAnimatorBase::StaticClass())
+				|| AnimatorClass->HasAnyClassFlags(CLASS_Abstract))
 			{
 				UE_LOG(LogWeaponAnimComponent, Warning,
-					TEXT("%s: pose '%s' has params of type '%s' without an AssociatedAnimatorClass"),
-					*GetName(), *Pose.PoseName.ToString(), *Params.GetScriptStruct()->GetName());
-				continue;
-			}
-
-			// NewObject on an abstract class is a hard check failure in Development builds, so an
-			// asset that points at the base class (or at any abstract class) must not reach it
-			if (AnimatorClass->HasAnyClassFlags(CLASS_Abstract))
-			{
-				UE_LOG(LogWeaponAnimComponent, Warning,
-					TEXT("%s: pose '%s' has params of type '%s' pointing at the abstract class '%s'; the animator is skipped"),
+					TEXT("%s: pose '%s' has params of type '%s' with an unusable AssociatedAnimatorClass ('%s'); the animator is skipped"),
 					*GetName(), *Pose.PoseName.ToString(), *Params.GetScriptStruct()->GetName(),
-					*AnimatorClass->GetName());
+					*GetNameSafe(AnimatorClass));
 				continue;
 			}
 
@@ -326,8 +320,6 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	EvalSpec.DeltaTime = DeltaTime;
-	ElapsedTime += static_cast<double>(DeltaTime);
-	EvalSpec.Time = static_cast<float>(ElapsedTime);
 
 	CollectInput(DeltaTime);
 
@@ -471,10 +463,7 @@ void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 
 void UWeaponAnimComponent::Fire()
 {
-	if (!EnsureInitialized(TEXT("Fire")))
-	{
-		return;
-	}
+	if (!EnsureInitialized(TEXT("Fire"))) { return; }
 
 	for (IWeaponFireAnimator* Animator : FireAnimators)
 	{
@@ -484,10 +473,7 @@ void UWeaponAnimComponent::Fire()
 
 void UWeaponAnimComponent::JumpStart()
 {
-	if (!EnsureInitialized(TEXT("JumpStart")))
-	{
-		return;
-	}
+	if (!EnsureInitialized(TEXT("JumpStart"))) { return; }
 
 	for (IWeaponJumpAnimator* Animator : JumpAnimators)
 	{
@@ -497,10 +483,7 @@ void UWeaponAnimComponent::JumpStart()
 
 void UWeaponAnimComponent::JumpMidAir()
 {
-	if (!EnsureInitialized(TEXT("JumpMidAir")))
-	{
-		return;
-	}
+	if (!EnsureInitialized(TEXT("JumpMidAir"))) { return; }
 
 	for (IWeaponJumpAnimator* Animator : JumpAnimators)
 	{
@@ -510,10 +493,7 @@ void UWeaponAnimComponent::JumpMidAir()
 
 void UWeaponAnimComponent::JumpEnd()
 {
-	if (!EnsureInitialized(TEXT("JumpEnd")))
-	{
-		return;
-	}
+	if (!EnsureInitialized(TEXT("JumpEnd"))) { return; }
 
 	for (IWeaponJumpAnimator* Animator : JumpAnimators)
 	{
@@ -523,88 +503,13 @@ void UWeaponAnimComponent::JumpEnd()
 
 void UWeaponAnimComponent::SetTilt(int32 Direction)
 {
-	if (!EnsureInitialized(TEXT("SetTilt")))
-	{
-		return;
-	}
+	if (!EnsureInitialized(TEXT("SetTilt"))) { return; }
 
 	const int32 ClampedDirection = FMath::Clamp(Direction, -1, 1);
 	for (IWeaponTiltAnimator* Animator : TiltAnimators)
 	{
 		Animator->OnTiltChanged(ClampedDirection);
 	}
-}
-
-float UWeaponAnimComponent::GetPoseCameraRoll(int32 PoseIndex) const
-{
-	if (!RuntimePoses.IsValidIndex(PoseIndex))
-	{
-		return 0.f;
-	}
-
-	float Roll = 0.f;
-	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimePoses[PoseIndex].Animators)
-	{
-		if (const UWeaponAnimator_Tilt* Tilt = Cast<UWeaponAnimator_Tilt>(Animator))
-		{
-			Roll += Tilt->GetCurrentTiltRoll();
-		}
-	}
-	return Roll;
-}
-
-FVector UWeaponAnimComponent::GetPoseRecoilOffset(int32 PoseIndex) const
-{
-	if (!RuntimePoses.IsValidIndex(PoseIndex))
-	{
-		return FVector::ZeroVector;
-	}
-
-	FVector Offset = FVector::ZeroVector;
-	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimePoses[PoseIndex].Animators)
-	{
-		if (const UWeaponAnimator_Recoil* Recoil = Cast<UWeaponAnimator_Recoil>(Animator))
-		{
-			Offset += Recoil->GetCurrentRecoilOffset();
-		}
-	}
-	return Offset;
-}
-
-FRotator UWeaponAnimComponent::GetPoseRecoilRotation(int32 PoseIndex) const
-{
-	if (!RuntimePoses.IsValidIndex(PoseIndex))
-	{
-		return FRotator::ZeroRotator;
-	}
-
-	FRotator Rotation = FRotator::ZeroRotator;
-	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimePoses[PoseIndex].Animators)
-	{
-		if (const UWeaponAnimator_Recoil* Recoil = Cast<UWeaponAnimator_Recoil>(Animator))
-		{
-			Rotation += Recoil->GetCurrentRecoilRotation();
-		}
-	}
-	return Rotation;
-}
-
-float UWeaponAnimComponent::GetCameraRoll() const
-{
-	// Blended with the same alpha as the transform, so the side channel follows the pose blend.
-	// The "from" side is the live value of ActivePoseIndex rather than a frozen snapshot, so after
-	// an interrupted transition it approximates the transform blend instead of matching it exactly.
-	return FMath::Lerp(GetPoseCameraRoll(ActivePoseIndex), GetPoseCameraRoll(TargetPoseIndex), PoseTransitionAlpha);
-}
-
-FVector UWeaponAnimComponent::GetRecoilOffset() const
-{
-	return FMath::Lerp(GetPoseRecoilOffset(ActivePoseIndex), GetPoseRecoilOffset(TargetPoseIndex), PoseTransitionAlpha);
-}
-
-FRotator UWeaponAnimComponent::GetRecoilRotation() const
-{
-	return FMath::Lerp(GetPoseRecoilRotation(ActivePoseIndex), GetPoseRecoilRotation(TargetPoseIndex), PoseTransitionAlpha);
 }
 
 FVector UWeaponAnimComponent::GetAnchorPosition(FName AnchorName) const

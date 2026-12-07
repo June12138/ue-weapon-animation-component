@@ -86,39 +86,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
 	void SetTargetPose(FName PoseName, float TransitionTime = 1.f);
 
-	/**
-	 * Evaluates every pose exactly once and caches the results.
-	 *
-	 * The component calls this from its tick. Call it yourself only when you need a pose output
-	 * outside the tick (editor preview, debugging), and never twice in the same frame: evaluating
-	 * a pose twice advances its stateful animators (bob phase, recoil kick) at double speed.
-	 */
-	void EvaluateAllPoses();
-
-	/** Output of one pose from the last EvaluateAllPoses call; identity for an invalid index */
-	FTransform GetPoseOutput(int32 PoseIndex) const;
-
 	// --- output ---
 
 	/** Final transform for this frame: the blend between the transition source and the target pose */
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = "WeaponAnim")
 	FTransform OutputTransform;
-
-	/**
-	 * Camera roll (degrees) requested by the tilt animators of the blended poses, for a camera
-	 * consumer to apply. Note that the tilt animators also roll the weapon itself, so a camera
-	 * consumer should apply one or the other rather than stacking both.
-	 */
-	UFUNCTION(BlueprintPure, Category = "WeaponAnim|Output")
-	float GetCameraRoll() const;
-
-	/** Recoil offset (kick + progressive) of the blended poses, for sight alignment / camera use */
-	UFUNCTION(BlueprintPure, Category = "WeaponAnim|Output")
-	FVector GetRecoilOffset() const;
-
-	/** Recoil rotation (kick + progressive) of the blended poses */
-	UFUNCTION(BlueprintPure, Category = "WeaponAnim|Output")
-	FRotator GetRecoilRotation() const;
 
 	// --- gameplay events, broadcast to every animator of every pose ---
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
@@ -176,6 +148,13 @@ private:
 	int32 FindPoseIndex(FName PoseName) const;
 	/** Evaluates one pose entry, chaining its animators (earlier = outer) */
 	FTransform EvaluatePose(int32 PoseIndex);
+	/**
+	 * Evaluates every pose exactly once and caches the results. Must not be called twice in the
+	 * same frame: evaluating a pose twice advances its stateful animators at double speed.
+	 */
+	void EvaluateAllPoses();
+	/** Output of one pose from the last EvaluateAllPoses call; identity for an invalid index */
+	FTransform GetPoseOutput(int32 PoseIndex) const;
 	/** Instantiates RuntimePoses from the params in Poses and validates them */
 	void BuildRuntimeAnimators();
 	/** Warns once when an event arrives before the animators exist, and reports whether to proceed */
@@ -184,8 +163,6 @@ private:
 	// evaluation and output
 	FWeaponAnimEvalSpec EvalSpec;
 	void CollectInput(float DeltaTime);
-	/** Shared accumulated time; double so a long session does not lose precision */
-	double ElapsedTime = 0.0;
 
 	// input tracking
 	bool bHasLastControlRotation = false;
@@ -204,9 +181,4 @@ private:
 	void RebuildAnimatorCaches();
 	/** Empties the event caches; must happen before the animators they point at are released */
 	void ClearAnimatorCaches();
-
-	// side-effect channel queries, per pose
-	float GetPoseCameraRoll(int32 PoseIndex) const;
-	FVector GetPoseRecoilOffset(int32 PoseIndex) const;
-	FRotator GetPoseRecoilRotation(int32 PoseIndex) const;
 };
