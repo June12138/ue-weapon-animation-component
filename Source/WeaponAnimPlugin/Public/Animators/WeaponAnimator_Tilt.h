@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "WeaponAnimatorBase.h"
+#include "Animators/WeaponAnimatorInterfaces.h"
 #include "WeaponAnimator_Tilt.generated.h"
 
 /**
@@ -15,11 +16,13 @@
  * the roll itself until a dedicated camera channel exists.
  */
 UCLASS()
-class WEAPONANIMPLUGIN_API UWeaponAnimator_Tilt : public UWeaponAnimatorBase
+class WEAPONANIMPLUGIN_API UWeaponAnimator_Tilt : public UWeaponAnimatorBase, public IWeaponTiltAnimator
 {
 	GENERATED_BODY()
 public:
+	/** IWeaponTiltAnimator */
 	virtual void OnTiltChanged(int32 Direction) override;
+
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
 
 	/** -1 = left, 0 = none, 1 = right */

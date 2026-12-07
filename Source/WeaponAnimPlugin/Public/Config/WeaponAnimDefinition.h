@@ -8,13 +8,7 @@
 
 class UWeaponAnimatorBase;
 
-/**
- * One pose: a name plus its chained animators.
- *
- * Chained composition: earlier elements are the outer (parent) transforms, so element 0 acts
- * as the base of the pose. The animator array is Instanced, so every owner (component / data
- * asset) gets its own copies and the animators can be created inline in the editor.
- */
+// One pose: a name plus its chained animators.
 USTRUCT(BlueprintType)
 struct FWeaponPoseEntry
 {

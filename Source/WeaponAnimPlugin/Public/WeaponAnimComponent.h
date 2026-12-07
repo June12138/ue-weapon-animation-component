@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Animators/WeaponAnimEvalSpec.h"
+#include "Animators/WeaponAnimatorInterfaces.h"
 #include "Components/ActorComponent.h"
 #include "Config/WeaponAnimDefinition.h"
 #include "WeaponAnimComponent.generated.h"
@@ -25,11 +26,7 @@ public:
 	// Called every frame
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType,
 	                           FActorComponentTickFunction* ThisTickFunction) override;
-
-	/**
-	 * Poses of this weapon. Each entry is a name plus its chained animators; entries earlier in
-	 * a pose's animator array are outer transforms, so element 0 is the base of that pose.
-	 */
+	 // Poses of this weapon. Each entry is a name plus its chained animators; 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	TArray<FWeaponPoseEntry> Poses;
 private:
@@ -79,6 +76,18 @@ private:
 	// input tracking
 	bool bHasLastControlRotation = false;
 	FRotator LastControlRotation = FRotator::ZeroRotator;
+
+	// --- event dispatch caches ---
+	// Built once whenever the animator set changes (RebuildAnimatorCaches), so broadcasting an
+	// event is a plain loop over the matching capability list with no Cast. The animators
+	// themselves are kept alive by the UPROPERTY on Poses, which makes the raw interface
+	// pointers safe; rebuild the caches whenever Poses / their animators are replaced.
+	TArray<IWeaponFireAnimator*> FireAnimators;
+	TArray<IWeaponJumpAnimator*> JumpAnimators;
+	TArray<IWeaponTiltAnimator*> TiltAnimators;
+
+	/** Visits every animator of every pose and caches the capability interfaces it implements */
+	void RebuildAnimatorCaches();
 public:
 	// anchors
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchor")

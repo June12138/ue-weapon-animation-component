@@ -5,7 +5,29 @@
 #include "CoreMinimal.h"
 #include "UObject/Object.h"
 #include "Animators/WeaponAnimEvalSpec.h"
+#include "Templates/SubclassOf.h"
 #include "WeaponAnimatorBase.generated.h"
+
+class UWeaponAnimatorBase;
+
+/**
+ * Params base for animator config structs.
+ *
+ * Each concrete params struct hardcodes the animator class it drives (1:1) in its own
+ * constructor, so loading only has to read AssociatedAnimatorClass and instantiate it.
+ * Note: declaring a base class and/or a constructor makes the struct no longer an aggregate,
+ * so `FWeaponFooStruct{ a, b, c }` brace initialization stops compiling - construct it and
+ * assign fields (or provide a defaulted value) instead.
+ */
+USTRUCT(BlueprintType)
+struct FWeaponAnimatorParamsBase
+{
+	GENERATED_BODY()
+
+	/** Set by the concrete params constructor; cannot be edited in the editor */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animator")
+	TSubclassOf<UWeaponAnimatorBase> AssociatedAnimatorClass;
+};
 
 /**
  * A single animation effect.
@@ -23,17 +45,6 @@ public:
 	/** Evaluated by the pose in array order (earlier = outer/parent) */
 	UFUNCTION(BlueprintCallable)
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec);
-
-	/**
-	 * Global events. UWeaponAnimComponent broadcasts them to every animator of every pose,
-	 * so stateful animators (recoil, jump, tilt) must stay idle until their event arrives.
-	 * Aiming / stance changes are pose switches and therefore have no event here.
-	 */
-	virtual void OnFire() {}
-	virtual void OnJumpStart() {}
-	virtual void OnJumpMidAir() {}
-	virtual void OnJumpEnd() {}
-	virtual void OnTiltChanged(int32 Direction) {}
 
 	UPROPERTY(BlueprintReadOnly, EditDefaultsOnly)
 	FName AnchorName;

@@ -3,6 +3,12 @@
 
 #include "Animators/WeaponAnimator_Bob.h"
 
+FWeaponBobStruct::FWeaponBobStruct()
+{
+	// 1:1 hardcoded association, read back by the component when it builds the animator
+	AssociatedAnimatorClass = UWeaponAnimator_Bob::StaticClass();
+}
+
 namespace
 {
 	FWeaponBobStruct BlendBobProfiles(const FWeaponBobStruct& A, const FWeaponBobStruct& B, float Alpha)

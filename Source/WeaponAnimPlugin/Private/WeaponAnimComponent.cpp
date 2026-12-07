@@ -4,6 +4,7 @@
 #include "WeaponAnimComponent.h"
 
 #include "Animators/WeaponAnimatorBase.h"
+#include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
@@ -82,6 +83,35 @@ void UWeaponAnimComponent::BeginPlay()
 	TargetPoseIndex = ActivePoseIndex;
 	PoseTransitionAlpha = 1.f;
 	bIsTransitioning = false;
+
+	RebuildAnimatorCaches();
+}
+
+void UWeaponAnimComponent::RebuildAnimatorCaches()
+{
+	FireAnimators.Reset();
+	JumpAnimators.Reset();
+	TiltAnimators.Reset();
+
+	// Only animators implementing a given capability end up in its list, so dispatch never has to
+	// test whether an animator cares about the event.
+	// TODO: once LoadAnimDefinition builds RuntimeAnimators (config -> NewObject), iterate those
+	// instead of the inline animators stored in Poses.
+	ForEachAnimator(Poses, [this](UWeaponAnimatorBase& Animator)
+	{
+		if (IWeaponFireAnimator* Fire = Cast<IWeaponFireAnimator>(&Animator))
+		{
+			FireAnimators.Add(Fire);
+		}
+		if (IWeaponJumpAnimator* Jump = Cast<IWeaponJumpAnimator>(&Animator))
+		{
+			JumpAnimators.Add(Jump);
+		}
+		if (IWeaponTiltAnimator* Tilt = Cast<IWeaponTiltAnimator>(&Animator))
+		{
+			TiltAnimators.Add(Tilt);
+		}
+	});
 }
 
 
@@ -144,9 +174,6 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 		{
 			continue;
 		}
-		// FTransform::Multiply treats A as the child and B as the parent (T = Q(B)*T(A) + T(B)),
-		// so "Animator * Output" makes the earlier array element the outer transform; index 0 ends up
-		// as the final parent of the whole chain.
 		Output = Animator->Evaluate(EvalSpec) * Output;
 	}
 
@@ -227,6 +254,9 @@ FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const F
 void UWeaponAnimComponent::LoadAnimDefinition()
 {
 	// TODO: copy the pose entries out of a UWeaponAnimDefinition asset (DuplicateObject) into Poses
+
+	// The animator set changed, so the dispatch caches must be rebuilt as well
+	RebuildAnimatorCaches();
 }
 
 void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
@@ -264,28 +294,43 @@ void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 
 void UWeaponAnimComponent::Fire()
 {
-	ForEachAnimator(Poses, [](UWeaponAnimatorBase& Animator) { Animator.OnFire(); });
+	for (IWeaponFireAnimator* Animator : FireAnimators)
+	{
+		Animator->OnFire();
+	}
 }
 
 void UWeaponAnimComponent::JumpStart()
 {
-	ForEachAnimator(Poses, [](UWeaponAnimatorBase& Animator) { Animator.OnJumpStart(); });
+	for (IWeaponJumpAnimator* Animator : JumpAnimators)
+	{
+		Animator->OnJumpStart();
+	}
 }
 
 void UWeaponAnimComponent::JumpMidAir()
 {
-	ForEachAnimator(Poses, [](UWeaponAnimatorBase& Animator) { Animator.OnJumpMidAir(); });
+	for (IWeaponJumpAnimator* Animator : JumpAnimators)
+	{
+		Animator->OnJumpMidAir();
+	}
 }
 
 void UWeaponAnimComponent::JumpEnd()
 {
-	ForEachAnimator(Poses, [](UWeaponAnimatorBase& Animator) { Animator.OnJumpEnd(); });
+	for (IWeaponJumpAnimator* Animator : JumpAnimators)
+	{
+		Animator->OnJumpEnd();
+	}
 }
 
 void UWeaponAnimComponent::SetTilt(int32 Direction)
 {
 	const int32 ClampedDirection = FMath::Clamp(Direction, -1, 1);
-	ForEachAnimator(Poses, [ClampedDirection](UWeaponAnimatorBase& Animator) { Animator.OnTiltChanged(ClampedDirection); });
+	for (IWeaponTiltAnimator* Animator : TiltAnimators)
+	{
+		Animator->OnTiltChanged(ClampedDirection);
+	}
 }
 
 FVector UWeaponAnimComponent::GetAnchorPosition(FName AnchorName) const

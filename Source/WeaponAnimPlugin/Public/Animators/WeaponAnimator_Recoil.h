@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "Camera/CameraShakeBase.h"
 #include "WeaponAnimatorBase.h"
+#include "Animators/WeaponAnimatorInterfaces.h"
 #include "WeaponAnimator_Recoil.generated.h"
 
 class UCurveFloat;
@@ -59,13 +60,15 @@ struct FWeaponRecoilStruct
  * poses (or by different animator instances), not by a runtime name lookup.
  */
 UCLASS()
-class WEAPONANIMPLUGIN_API UWeaponAnimator_Recoil : public UWeaponAnimatorBase
+class WEAPONANIMPLUGIN_API UWeaponAnimator_Recoil : public UWeaponAnimatorBase, public IWeaponFireAnimator
 {
 	GENERATED_BODY()
 public:
 	UWeaponAnimator_Recoil();
 
+	/** IWeaponFireAnimator */
 	virtual void OnFire() override;
+
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
 
 	/** Total offset produced by the kick and the gradual part (used by sight alignment) */

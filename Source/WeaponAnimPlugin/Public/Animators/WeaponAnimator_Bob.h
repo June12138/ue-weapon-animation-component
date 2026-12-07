@@ -8,9 +8,12 @@
 
 /** Bob parameters (ported from UCPP_WeaponAnimComponent_OLD) */
 USTRUCT(BlueprintType)
-struct FWeaponBobStruct
+struct FWeaponBobStruct: public FWeaponAnimatorParamsBase
 {
 	GENERATED_BODY()
+
+	/** Hardcodes AssociatedAnimatorClass = UWeaponAnimator_Bob */
+	FWeaponBobStruct();
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Bob")
 	float BobFrequencyMultiplier = 0.75f;

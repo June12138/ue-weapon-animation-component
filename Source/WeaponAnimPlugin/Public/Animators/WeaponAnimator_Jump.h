@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "WeaponAnimatorBase.h"
+#include "Animators/WeaponAnimatorInterfaces.h"
 #include "WeaponAnimator_Jump.generated.h"
 
 /** Jump animation phase (legacy EJumpState) */
@@ -21,13 +22,15 @@ enum class EWeaponJumpState : uint8
  * Event driven through OnJumpStart / OnJumpMidAir / OnJumpEnd.
  */
 UCLASS()
-class WEAPONANIMPLUGIN_API UWeaponAnimator_Jump : public UWeaponAnimatorBase
+class WEAPONANIMPLUGIN_API UWeaponAnimator_Jump : public UWeaponAnimatorBase, public IWeaponJumpAnimator
 {
 	GENERATED_BODY()
 public:
+	/** IWeaponJumpAnimator */
 	virtual void OnJumpStart() override;
 	virtual void OnJumpMidAir() override;
 	virtual void OnJumpEnd() override;
+
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
 
 	UFUNCTION(BlueprintPure, Category = "Jump")
