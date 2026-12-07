@@ -32,8 +32,8 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
 };
 
 /**
- * Animation config asset: a set of pose entries. Pure data, used as a read-only template by
- * UWeaponAnimComponent::LoadAnimDefinition.
+ * Animation config asset: a set of pose entries plus the anchor table they reference.
+ * Pure data, used as a read-only template by UWeaponAnimComponent::LoadAnimDefinition.
  */
 UCLASS()
 class WEAPONANIMPLUGIN_API UWeaponAnimDefinition : public UDataAsset
@@ -42,4 +42,14 @@ class WEAPONANIMPLUGIN_API UWeaponAnimDefinition : public UDataAsset
 public:
 	UPROPERTY(EditDefaultsOnly, Category = "Poses")
 	TArray<FWeaponPoseEntry> Poses;
+
+	/**
+	 * Named pivot points in rest weapon space, referenced by the pose params' AnchorName.
+	 *
+	 * The keys are the names the animators use (Shoulder, Grip, Sight, ...), the values are
+	 * points in the weapon's local space. Loading this asset copies the table into the
+	 * component, so one asset carries everything a weapon's animation needs.
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Anchor")
+	TMap<FName, FVector> Anchors;
 };

@@ -135,9 +135,11 @@ public:
 
 	// --- anchors ---
 	/**
-	 * Named pivot points in rest weapon space. Per instance rather than per asset so the same
-	 * pose definition can be reused across weapons / attachment setups; the pose params only
-	 * store the anchor names.
+	 * Effective anchor table in rest weapon space, referenced by the pose params' AnchorName.
+	 *
+	 * Loaded from AnimDefinition::Anchors when an asset is set (the asset is the authoring
+	 * source); otherwise the inline table below is used as-is. The table stays mutable at
+	 * runtime so SetAnchorPosition can override a single anchor without touching the asset.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchor")
 	TMap<FName, FVector> Anchors;

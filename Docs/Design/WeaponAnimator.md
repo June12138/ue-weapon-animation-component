@@ -52,22 +52,24 @@ Component.Tick
 
 ### 预设锚点（Anchor）
 
-锚点是**组件级**的一张命名表，用来描述“某个特效应该绕武器上的哪个点旋转”（肩、握把、瞄具等）。设计动机：让每个 Animator 都能选自己的旋转中心，而 Pose / Animator 不必各存一份坐标。
+锚点是**一张命名表**，用来描述“某个特效应该绕武器上的哪个点旋转”（肩、握把、瞄具等）。设计动机：让每个 Animator 都能选自己的旋转中心，而 Pose / Animator 不必各存一份坐标。
+
+锚点表**存在配置资产 `UWeaponAnimDefinition` 里**（和 Poses 放在一起），加载时值拷贝进组件。
 
 | 项 | 约定 |
 | --- | --- |
-| 数据结构 | `UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FVector> Anchors` |
+| 数据结构 | 资产侧：`UPROPERTY(EditDefaultsOnly, BlueprintReadOnly) TMap<FName, FVector> Anchors`（`UWeaponAnimDefinition`）<br>组件侧：同名 `UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FVector> Anchors`，是**生效表** |
 | 坐标系 | **根（武器）局部空间**，与 `LocationOffset` 同系；不是世界空间，也不是骨骼/Socket 空间 |
 | 引用方式 | Animator 的 `FName AnchorName` 查表，解析成一个点 `A_i`（求值时读取） |
 | 查询 | `FVector GetAnchorPosition(FName) const`：未注册返回 `ZeroVector`（等价“绕原点”） |
 | 校验 | 加载期（`BuildRuntimeAnimators`）收集所有 params 引用的锚点名，未命中 `Anchors` 的**去重后统一 Warning**；运行期零开销 |
 | 写入 | `void SetAnchorPosition(FName, FVector)`：由外部（动画机 / 挂点同步 / 子类封装）运行时刷新，组件内部不写 |
 | 查询 vs 求值 | 锚点查询是 `const`；但 `Animator::Evaluate` **不是** `const`——求值会写 Animator 自身状态（`Output`、持续型 Animator 的相位/平滑缓存等），这是有意为之 |
-| 生命周期 | 属于组件配置，**不进 DA**；DA 里的 params 只保存锚点**名字**，不保存坐标 |
+| 生命周期 | 坐标存在 **DA**（`UWeaponAnimDefinition::Anchors`）里；DA 里的 params 只保存锚点**名字**，不保存坐标。加载时 DA 的表值拷贝进组件的 `Anchors`（生效表），之后 `SetAnchorPosition` 可以在运行期改单个锚点 |
 | 性能 | 每帧 N(Pose) × M(Animator) 次查表；后续应按“锚点变化即失效”的方式缓存到 Animator |
-| 可编辑性 | `EditAnywhere`（**每实例**）而不是 `EditDefaultsOnly`：锚点随武器型号/挂点变化，同一份 DA 要在不同武器上复用，就必须允许每个实例各配一份 |
+| 可编辑性 | 资产侧 `EditDefaultsOnly`（策划在 DA 里配）；组件侧 `EditAnywhere` 是**生效表**，有 DA 时会被 DA 的表整体覆盖（和 `Poses` 同一套语义），没有 DA 时才用内联的值 |
 
-> 锚点表放在组件而不是 DA，是为了让同一份 DA 能在不同武器/挂点配置下复用；若确实需要多套锚点（左手/右手/不同枪型），再升级为 DA 级锚点表或 `EPivotAnchor` 枚举引用。
+> **锚点表跟着 DA 走**：一份资产就带齐一把枪的全部动画配置（姿态 + 旋转中心），不用在每个 Actor 上再配一遍。代价是同一份 DA 不再能跨不同挂点复用 —— 若确实需要多套锚点（左手/右手/不同枪型），做法是**复制一份 DA**，而不是在组件上改锚点。若要进一步收敛，可以把坐标升级为 `EPivotAnchor` 枚举引用，让不同 DA 共享同一套标准锚点语义。
 
 ### 事件模型
 
@@ -120,7 +122,7 @@ Component.Tick
 | 数据类型 | 变量 | 说明 |
 | --- | --- | --- |
 | TSubclassOf<UWeaponAnimatorBase> | AssociatedAnimatorClass | 写死：由派生 struct 构造函数设置；需序列化进 DA，因此是 `UPROPERTY(VisibleAnywhere)` 而非 `EditAnywhere` |
-| FName | AnchorName | 该 Animator 绕哪个组件级锚点旋转；`None` = 原点 |
+| FName | AnchorName | 该 Animator 绕哪个锚点旋转（名字来自资产侧的锚点表）；`None` = 原点 |
 
 > 定义位置：`Public/Config/WeaponAnimatorParams.h`（Animators 依赖 Config，方向正确）。
 
@@ -235,7 +237,7 @@ Pose 不读 `Anchors`、也不区分根：所有公式在 Animator 内完成。
 
 | 数据类型 | 变量 | 说明 |
 | --- | --- | --- |
-| FName | AnchorName | 引用的预设锚点名（组件级 `Anchors` 表），解析为根/武器局部空间的一个点；`Init` 时从 params 读入 |
+| FName | AnchorName | 引用的预设锚点名（资产侧 `UWeaponAnimDefinition::Anchors` 表），解析为根/武器局部空间的一个点；`Init` 时从 params 读入 |
 | FTransform | Output | 输出：本帧贡献。子类写未矫正的位移/旋转，基类 `Evaluate` 收尾做锚点矫正 |
 
 > `LocationOffset` / `RotationOffset` **不在基类上**：位移/旋转配置由每个派生 params struct 持有，基类只负责锚点矫正与强制 Scale = 1。
@@ -356,7 +358,7 @@ NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
 | 事项 | 状态 |
 | --- | --- |
 | 旋转合成：FRotator 加法 vs FQuat 合成 | 已定：Animator 内部统一 FQuat 连乘，对外配置仍是 FRotator |
-| 锚点归属 | 已定：锚点是**组件级**命名表 `Anchors`（根局部空间），Animator 用 `FName AnchorName` 引用；Pose 无 Pivot / Base / BaseRotation |
+| 锚点归属 | 已定：锚点是**资产级**命名表 `UWeaponAnimDefinition::Anchors`（根局部空间），加载时值拷贝进组件的生效表 `Anchors`；Animator 用 `FName AnchorName` 引用；Pose 无 Pivot / Base / BaseRotation |
 | 位移与旋转的合成位置 | 已定：绕锚点矫正在 Animator 的 `Evaluate`（基类收尾，子类调 `Super`），Pose 只做**链式相乘**（无 `Σ` / `Π`） |
 | 链式顺序依赖 | 已定：数组靠前 = 更外层（父级）。靠前的 Animator 旋转会带动靠后的位移（二阶量）；大幅旋转放到基座上 |
 | 位移随旋转转动 | 已定：效果层随**根旋转**转动；根位移本身不被旋转，因此旧组件的 Base 数值可直接迁移，无需重调 |

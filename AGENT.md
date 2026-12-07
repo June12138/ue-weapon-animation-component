@@ -23,6 +23,7 @@ Unreal Engine 5.8 plugin (`LazarusProtocol` project). Module: `Source/WeaponAnim
 Design source of truth: `Docs/Design/WeaponAnimator.md`.
 
 - Hierarchy: `UWeaponAnimComponent` → `Poses` (`TArray<FWeaponPoseEntry>`, a struct) → `Animators` (`TArray<TInstancedStruct<FWeaponAnimatorParamsBase>>`). The runtime animators live in a parallel `RuntimePoses` array, built by `NewObject` + `Init`. There is no pose UObject.
+- **The config asset carries both poses and anchors.** `UWeaponAnimDefinition` has `Poses` and `Anchors` (`TMap<FName, FVector>`, rest weapon space). `LoadAnimDefinition` value-copies both into the component; with an asset set, the asset is the single source of truth and the component's inline `Poses` / `Anchors` are overwritten. The animator params only store the anchor *name*.
 - **A pose is just `PoseName` + `Animators`.** No `Base` / `BaseRotation` / `Pivot`, no root/`bIsRoot` flag. Index 0 of a pose's animator array is the base by convention.
 - **Composition is chained, not additive:** `Output = Animator->Evaluate(Spec) * Output`, so earlier elements are the outer/parent transforms and index 0 ends up as the final parent. Order is semantic — do not treat it as commutative.
 - **The transform math lives in `UWeaponAnimatorBase::Evaluate`.** Subclasses write their local transform into `Output` and must call `Super::Evaluate(Spec)`; the base applies the anchor pivot correction.

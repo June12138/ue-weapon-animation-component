@@ -30,7 +30,7 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimatorParamsBase
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animator")
 	TSubclassOf<UWeaponAnimatorBase> AssociatedAnimatorClass;
 
-	/** Named anchor (component Anchors table) this animator rotates around; None = origin */
+	/** Named anchor (the config asset's anchor table) this animator rotates around; None = origin */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
 	FName AnchorName;
 };

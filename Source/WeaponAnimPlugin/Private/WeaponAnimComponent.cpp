@@ -151,7 +151,7 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 	for (const FName& MissingAnchor : MissingAnchors)
 	{
 		UE_LOG(LogWeaponAnimComponent, Warning,
-			TEXT("%s: anchor '%s' is referenced by a pose but is not in Anchors; those animators rotate about the origin"),
+			TEXT("%s: anchor '%s' is referenced by a pose but is not in the anchor table (Anchors / AnimDefinition->Anchors); those animators rotate about the origin"),
 			*GetName(), *MissingAnchor.ToString());
 	}
 
@@ -365,11 +365,15 @@ void UWeaponAnimComponent::LoadAnimDefinition()
 	// runtime retune) does not silently drop the player back to pose 0
 	const FName PreviousPoseName = Poses.IsValidIndex(ActivePoseIndex) ? Poses[ActivePoseIndex].PoseName : NAME_None;
 
-	// The asset is a pure data template: poses are plain structs, so this is a value copy (the
-	// TInstancedStruct entries copy their params struct). No UObject deep copy is involved.
+	// The asset is a pure data template: poses and anchors are plain structs / a plain map, so
+	// this is a value copy (the TInstancedStruct entries copy their params struct). No UObject
+	// deep copy is involved.
 	if (AnimDefinition)
 	{
 		Poses = AnimDefinition->Poses;
+		// The anchor table is part of the asset as well: the poses only reference anchors by
+		// name, so the coordinates have to travel with them
+		Anchors = AnimDefinition->Anchors;
 	}
 
 	BuildRuntimeAnimators();

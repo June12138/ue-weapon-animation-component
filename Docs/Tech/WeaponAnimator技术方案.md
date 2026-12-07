@@ -45,7 +45,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | --- | --- |
 | 只输出 Transform | 组件不碰任何场景组件，输出交给外部消费 |
 | 合成公式下放 Animator | 位移/旋转如何合成（含绕预设锚点旋转带来的位移）由 Animator 负责；Pose 只做聚合 |
-| 锚点集中管理 | 旋转中心以名字存放在组件级 `Anchors` 表，Animator 只存 `FName`，避免多个 Animator 各存一份坐标造成漂移 |
+| 锚点集中管理 | 旋转中心以名字存放在资产级 `UWeaponAnimDefinition::Anchors` 表，Animator 只存 `FName`，避免多个 Animator 各存一份坐标造成漂移 |
 | 数据与逻辑分离 | params 用 `TInstancedStruct`（纯数据、值拷贝），逻辑与运行时状态放在 UObject animator；不再使用嵌套 Instanced UObject |
 | DA 只读数据源 + 加载期实例化 | 读 DA 的 params struct → 取 `AssociatedAnimatorClass` → `NewObject` 生成 animator → 把 params 作为只读副本传入 `Init()` |
 | 所有 Pose 常驻求值 | **已实现**：每帧 `EvaluateAllPoses()` 各求值一次，保持状态热，切换无缝，无需 activate/deactivate；事件广播与状态积分始终同步 |
@@ -92,7 +92,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | bIsTransitioning | `bool` | 是否正在过渡 |
 | ElapsedTime | `double` | 共享累计时间（double，长会话不丢精度） |
 | EvalSpec | `FWeaponAnimEvalSpec` | 每帧组装 |
-| Anchors | `UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FVector>` | 预设锚点表（根/武器局部空间），Animator 用 `AnchorName` 引用 |
+| Anchors | `UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FVector>` | **生效**锚点表（根/武器局部空间）；有 `AnimDefinition` 时由 `AnimDefinition->Anchors` 整体覆盖，否则用内联值 |
 
 > **没有 `BlendCurve` / `BlendTime`**：过渡时长是 `SetTargetPose(PoseName, TransitionTime)` 的参数，alpha 线性推进。
 
@@ -129,7 +129,9 @@ Tick:
 
 #### 预设锚点（Anchors）
 
-- 定义：`UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchor") TMap<FName, FVector> Anchors`。键为锚点名（肩 / 握把 / 瞄具…），值为**根（武器）局部空间**中的点。`EditAnywhere`（每实例）而不是 `EditDefaultsOnly`：锚点随武器型号/挂点变化，同一份 DA 要在不同武器上复用，就必须允许每个实例各配一份。
+- **权威数据在资产上**：`UWeaponAnimDefinition::Anchors`（`UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Anchor") TMap<FName, FVector>`）。键为锚点名（肩 / 握把 / 瞄具…），值为**根（武器）局部空间**中的点。
+- **组件上是生效表**：`UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchor") TMap<FName, FVector> Anchors`。`LoadAnimDefinition` 在有 DA 时用 `AnimDefinition->Anchors` **整体覆盖**它（与 `Poses` 同一套语义：DA 是权威源），没有 DA 时用内联的值。
+- 运行期 `SetAnchorPosition` 改的是生效表，**不会脏化资产**；但再次 `LoadAnimDefinition` 会被 DA 的表覆盖掉。
 - 接口：
   - `UFUNCTION(BlueprintCallable) FVector GetAnchorPosition(FName) const`；未注册返回 `ZeroVector`（等价于“绕原点”）。
   - `UFUNCTION(BlueprintCallable) void SetAnchorPosition(FName, FVector)`；由外部（动画机 / 挂点同步 / 子类封装）运行时刷新，组件自身不写。
@@ -153,6 +155,10 @@ Tick:
 | 成员 | 类型 | 说明 |
 | --- | --- | --- |
 | Poses | `UPROPERTY(EditDefaultsOnly) TArray<FWeaponPoseEntry>` | 所有姿态条目（内部是 `TInstancedStruct<FWeaponAnimatorParamsBase>` 数组） |
+| Anchors | `UPROPERTY(EditDefaultsOnly, BlueprintReadOnly) TMap<FName, FVector>` | 命名锚点表（根/武器局部空间），params 的 `AnchorName` 按名字引用这里的键 |
+
+> 资产 = 一把枪的动画配置全集：姿态 + 旋转中心。组件加载时把两者一起值拷贝过去（`Poses` 与 `Anchors`），组件侧不再单独配锚点。
+> `Anchors` 是纯值 map（`FName` → `FVector`），值拷贝即可，不需要 `DuplicateObject`。
 
 ### 3.3 FWeaponPoseEntry
 
@@ -322,7 +328,7 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| AnchorName | `FName` | 引用的预设锚点名（组件级 `Anchors`），解析为根/武器局部空间的一个点；`Init` 时从 params 读入 |
+| AnchorName | `FName` | 引用的预设锚点名（资产侧 `UWeaponAnimDefinition::Anchors`），解析为根/武器局部空间的一个点；`Init` 时从 params 读入 |
 | Output | `FTransform` | 输出：本帧贡献。子类写未矫正的位移/旋转，基类 `Evaluate` 收尾做锚点矫正 |
 
 > `LocationOffset` / `RotationOffset` **不在基类上**：位移/旋转配置由每个派生 params struct 持有，基类只负责锚点矫正与强制 Scale = 1。
@@ -697,7 +703,7 @@ for Config in Pose.Animators:
 - [x] 实现 Pose Evaluate（仅链式相乘，靠前 = 更外层）
 - [x] 实现 Component Tick 驱动 + Blend + 输出
 - [x] `AssociatedAnimatorClass` 默认值验证（查 UHT / `TCppStructOps` 源码确认，无需编辑器实测）
-- [ ] 组件级 `Anchors` 缓存（每帧 N×M 次 TMap 查表，目前够用）
+- [ ] 锚点查找缓存（每帧 N×M 次 TMap 查表，目前够用；将来可在 Animator 里缓存解析结果并在锚点变更时失效）
 
 ### 里程碑 2：迁移三个 Animator 验证接口 —— 已完成
 
@@ -750,7 +756,7 @@ for Config in Pose.Animators:
 | 锚点帧空间误差 | 待观察 | 锚点是根空间常量，而效果在链中逐层内嵌；大角度效果会让深层 Animator 的锚点偏心（二阶量） |
 | `FWeaponAnimEvalSpec` 反依赖组件 | 待重构 | 为取锚点，Animator 的 `.cpp` 反向 include 组件；建议加载时把锚点坐标缓存进 Animator（同时解决每帧 TMap 查表） |
 | 位移随旋转转动 | 已定 | 效果层随根旋转转动；根位移不被旋转 → 旧组件 Base 数值可直接迁移 |
-| Pivot 坐标在多个 Animator 间重复 | 已解决 | 改为组件级命名锚点表 `Anchors` + Animator 的 `FName AnchorName`；DA 只存名字，坐标随武器/挂点配置 |
+| Pivot 坐标在多个 Animator 间重复 | 已解决 | 改为资产级命名锚点表 `UWeaponAnimDefinition::Anchors` + Animator 的 `FName AnchorName`；params 只存名字，坐标与 Poses 一起存在资产里 |
 | 瞄具平移补偿（原 ADSCorrection） | 待实现 | 锚点仅覆盖旋转项。链式合成里 index 0 的 animator 最先求值、看不到合成结果，所以需要组件在 Blend 之后加 post-chain 钩子 |
 | 后坐镜头震动 / 力反馈播放 | 待实现 | 查询侧（`GetRecoilOffset()` / `GetRecoilRotation()` / `GetCameraRoll()`）已接通，播放仍需组件钩子 |
 | Tilt roll 双重应用 | 注意 | roll 既写进武器 Transform 又通过 `GetCameraRoll()` 暴露；相机消费者必须二选一 |
