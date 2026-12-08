@@ -5,7 +5,79 @@
 #include "WeaponAnimComponent.h"
 #include "Animators/WeaponAnimEvalSpec.h"
 #include "Config/WeaponAnimatorParams.h"
+#include "Curves/RichCurve.h"
+#include "Engine/CurveTable.h"
 #include "StructUtils/InstancedStruct.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimCurve, Log, All);
+
+namespace
+{
+	/** Row names of the six degrees of freedom. Fixed by design: one curve table describes one effect. */
+	const FName* GetCurveDofRowNames()
+	{
+		static const FName RowNames[6] =
+		{
+			FName(TEXT("X")),
+			FName(TEXT("Y")),
+			FName(TEXT("Z")),
+			FName(TEXT("Roll")),
+			FName(TEXT("Pitch")),
+			FName(TEXT("Yaw"))
+		};
+		return RowNames;
+	}
+
+	/**
+	 * Evaluates one curve row and scales the matching raw value.
+	 * A missing row keeps the raw value (neutral shape) and is reported once.
+	 */
+	float SampleCurveDof(const UCurveTable* CurveTable, const FName& RowName, float NormalizedTime, float RawValue, bool& bWarnedMissing)
+	{
+		FRealCurve* Curve = CurveTable->FindCurve(RowName, TEXT("WeaponAnim"), /*bWarnIfNotFound*/ false);
+		if (!Curve)
+		{
+			if (!bWarnedMissing)
+			{
+				bWarnedMissing = true;
+				UE_LOG(LogWeaponAnimCurve, Warning,
+					TEXT("Curve table '%s' has no row '%s'; this axis keeps its raw value"),
+					*CurveTable->GetPathName(), *RowName.ToString());
+			}
+			return RawValue;
+		}
+
+		return RawValue * Curve->Eval(NormalizedTime, 1.f);
+	}
+}
+
+FTransform UWeaponAnimatorBase::SampleCurveTransform(const UCurveTable* CurveTable, float Time, const FVector& RawLocation, const FRotator& RawRotation, bool bIsNormalized)
+{
+	if (!CurveTable)
+	{
+		// No curve table: the raw values are used unchanged.
+		return FTransform(RawRotation, RawLocation);
+	}
+
+	// A missing row is reported once per degree of freedom (not per table).
+	static bool bWarnedMissing[6] = { false, false, false, false, false, false };
+
+	// A normalized progress is clamped to the unit range; a real time is used as it is, so curves
+	// authored over seconds are read correctly as well.
+	const float SampleTime = bIsNormalized ? FMath::Clamp(Time, 0.f, 1.f) : Time;
+
+	const FName* RowNames = GetCurveDofRowNames();
+
+	const float X = SampleCurveDof(CurveTable, RowNames[0], SampleTime, RawLocation.X, bWarnedMissing[0]);
+	const float Y = SampleCurveDof(CurveTable, RowNames[1], SampleTime, RawLocation.Y, bWarnedMissing[1]);
+	const float Z = SampleCurveDof(CurveTable, RowNames[2], SampleTime, RawLocation.Z, bWarnedMissing[2]);
+
+	const float Roll = SampleCurveDof(CurveTable, RowNames[3], SampleTime, RawRotation.Roll, bWarnedMissing[3]);
+	const float Pitch = SampleCurveDof(CurveTable, RowNames[4], SampleTime, RawRotation.Pitch, bWarnedMissing[4]);
+	const float Yaw = SampleCurveDof(CurveTable, RowNames[5], SampleTime, RawRotation.Yaw, bWarnedMissing[5]);
+
+	return FTransform(FRotator(Pitch, Yaw, Roll), FVector(X, Y, Z));
+}
 
 void UWeaponAnimatorBase::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& Params)
 {

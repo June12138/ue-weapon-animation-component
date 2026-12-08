@@ -33,6 +33,7 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
 - **Rigid transforms only:** force `Scale3D` to 1; `Delta`/`Output` scale is ignored.
 - **The pivot replaces `ADSCorrection`.** An effect that must not move the sight (or any other reference point) configures that point as its `AnchorName`; the pivot correction `L' = L + (A − Q·A)` keeps it fixed. This covers the rotation part; translation offsets (bob / sway / movement offset) are still not compensated, so an aiming pose must use smaller amplitudes.
 - **Every pose is evaluated exactly once per frame, and every pose is evaluated every frame.** All poses stay warm (recoil / bob / jump state keeps integrating), so switching never pops and events reach animators that actually integrate them. Evaluating a pose twice advances stateful animators at double speed; evaluating it only while it is blended freezes its state and replays a stale kick on activation.
+- **Curve tables are read by the animator base class.** A `UCurveTable` holds one normalized curve per degree of freedom, with the row names fixed to `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw` (one table = one effect). The curve only provides a **multiplicative shape**; the amplitudes stay hand-configured. `UWeaponAnimatorBase::SampleCurveTransform` is the only entry point: it takes the table, the time (a normalized progress in [0, 1] when `bIsNormalized` is true, a real time in seconds otherwise), the raw values, and returns the shaped transform. The base class keeps no curve state, the table reference stays in the individual effect's params, and a missing row keeps the raw value and warns once per degree of freedom. Row names are never configurable.
 - **Blend the final transform only:** `FMath::Lerp` + `FQuat::Slerp` (see `UWeaponAnimComponent::BlendTransforms`). Do not use `FTransform::BlendWith` — it uses `FastLerp` and also interpolates scale.
 - **Pose transitions blend from a frozen snapshot.** `SetTargetPose` freezes the current `OutputTransform` into `TransitionFromTransform` and blends from that, so switching again mid-transition continues from what is on screen instead of jumping back.
 - **`Instanced` is not needed any more.** Poses store `TInstancedStruct` params (pure data, value copy), so no `Instanced` / `DefaultToInstanced` / `EditInlineNew` anywhere. UHT only accepts `Instanced` on an object / array of objects / set of objects / map with object value — never use `TMap<FName, TArray<Animator>>`.
@@ -47,7 +48,7 @@ One file pair per effect under `Public/Animators` + `Private/Animators`, named `
 | Animator | Driven by |
 | --- | --- |
 | `FixedDelta` | static transform; first in the array = base |
-| `Recoil` | `OnFire` event + `RecoilCurve` (kick); the progressive part builds for `RecoilAnimTime` after every shot, curve or not |
+| `Recoil` | `OnFire` event + `RecoilCurveTable` (kick: one normalized curve per degree of freedom, rows `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`); the progressive part builds for `RecoilAnimTime` after every shot, curve or not |
 | `Bob` | every frame: `Spec.DeltaTime` + `Spec.InputVector`; `IdleProfile`/`MoveProfile` blended with the smoothed input magnitude as alpha |
 | `Sway` | `Spec.ControlRotationDelta` |
 | `MovementOffset` | `Spec.InputVector` |

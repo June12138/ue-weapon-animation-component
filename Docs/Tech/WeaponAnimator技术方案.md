@@ -365,6 +365,7 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 | `Evaluate(Spec)` | 每帧入口（非 `const`：会写 `Output` 及子类内部状态）。子类写出未矫正的 `Output`，末尾调用 `Super::Evaluate(Spec)`，基类完成锚点矫正并返回 `FTransform` |
 | `Init(const TInstancedStruct<FWeaponAnimatorParamsBase>&)` | 加载期由组件调用。基类实现读取 `AnchorName`；子类 `GetPtr<具体Params>()` 后**存值副本**（`UPROPERTY() FWeaponXParams Params`）。不持指针，避免依赖 `Poses` 数组生命周期。子类 override 必须先调 `Super::Init` |
 | `ResetState()` | 清空运行时状态（kick / 相位 / 平滑缓存），不动 params。基类实现重置 `Output`；子类 override 必须先调 `Super::ResetState()`。由组件 `ResetAnimatorStates()` 统一调用（重生 / 换弹） |
+| `SampleCurveTransform(UCurveTable*, float, const FVector&, const FRotator&, bool)` | **读表函数**（静态）：按固定行名 `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw` 采样曲线，返回“原始值 × 曲线系数”的 Transform；没有曲线表时原样返回原始值。最后一个参数 `bIsNormalized` 区分时间域：`true` = 传入归一化进度 [0,1]（会被 clamp），`false` = 传入真实秒数 |
 
 > 没有 `FinalizeOutput()`：锚点矫正直接内联在基类 `Evaluate` 里，没有拆出去的必要。
 
@@ -558,6 +559,96 @@ NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
 
 ---
 
+## 4.6 曲线采样（CurveTable，6 自由度）
+
+> **状态：已实现。** `UWeaponAnimatorBase` 提供读表与采样，`UWeaponAnimator_Recoil` 已接入（`RecoilCurveTable`）。
+
+### 4.6.1 引擎侧事实（UE 5.8，已核对源码）
+
+- `UCurveTable`（`Engine/Source/Runtime/Engine/Classes/Engine/CurveTable.h`）**不是 `UDataTable` 的子类**，而是独立 `UObject`：
+  - 内部是 `TMap<FName, FRealCurve*> RowMap` + `ECurveTableMode{Empty, SimpleCurves, RichCurves}`；
+  - 工厂 `UCurveTableFactory` 默认创建 **Rich Curves**；`CurveTableEditor` 模块的 `SCurveTableEditor` 有 CurveTable 视图模式，可以逐行画曲线；
+  - 取行：`FRealCurve* FindCurve(FName RowName, const FString& ContextString, bool bWarnIfNotFound = true)` —— **返回指针、不拷贝** → 可以缓存；它对富曲线和简单曲线都适用（行里的曲线类型由表的模式决定）；
+  - 引擎自带 `FCurveTableRowHandle`（`TObjectPtr<const UCurveTable>` + `FName RowName`）是 UPROPERTY 友好的，详情面板有行名下拉，但每次 `Eval` 都查 map → **不用它做每帧采样**。
+- `FRealCurve::Eval(float InTime, float InDefaultValue)` 是 public virtual：键区间外按端点常值外推；无键时返回传入的默认值（本实现传 1.0 → 空曲线 = 常量 1）。
+- 推论：**曲线表不能像 DataTable 那样自定义行结构**（行结构固定为富曲线），所以“哪个行对应哪个自由度”只能靠**行名约定**。
+
+### 4.6.2 数据形态与固定行名
+
+**一张表 = 一个效果**；行名固定 6 个，不做命名空间（避免拼错前缀）：
+
+| 下标 | 行名 | 含义 |
+| --- | --- | --- |
+| 0 | `X` | 位移 X（cm） |
+| 1 | `Y` | 位移 Y（cm） |
+| 2 | `Z` | 位移 Z（cm） |
+| 3 | `Roll` | 翻滚（度） |
+| 4 | `Pitch` | 俯仰（度） |
+| 5 | `Yaw` | 偏航（度） |
+
+> 顺序 **X Y Z Roll Pitch Yaw** 与 UE `FRotator` 的 (Pitch, Yaw, Roll) **不同**。代码里旋转系数一律用 `FRotator` 承载（`.Roll` / `.Pitch` / `.Yaw`），顺手干掉“旋转装在 `FVector` 里、X 其实是 Pitch”的历史坑（`FWeaponRecoilStruct::RecoilRotationOffset` 要改类型）。
+
+### 4.6.3 基类 API（读表函数放基类）
+
+曲线读取是所有曲线驱动效果共用的机制，因此放在 `UWeaponAnimatorBase`（代码骨架，尚未实现）：
+
+```cpp
+// Public/Animators/WeaponAnimatorBase.h
+
+class WEAPONANIMPLUGIN_API UWeaponAnimatorBase : public UObject
+{
+protected:
+    /**
+     * Samples the six degree-of-freedom curves of a curve table and returns the shaped transform.
+     *
+     * The row names are fixed: X / Y / Z for the translation axes and Roll / Pitch / Yaw for the
+     * rotation axes. Every curve is a normalized shape that scales the matching raw value, so the
+     * amplitudes stay hand-configured and the curve only shapes them.
+     *
+     * Time is the progress of the effect: a normalized value in [0, 1] when bIsNormalized is true,
+     * a real time in seconds when it is false (curves authored over seconds). Without a curve table
+     * (or without a usable row) the raw values are returned unchanged.
+     */
+    static FTransform SampleCurveTransform(const UCurveTable* CurveTable, float Time = 1.f,
+                                            const FVector& RawLocation = FVector::ZeroVector,
+                                            const FRotator& RawRotation = FRotator::ZeroRotator,
+                                            bool bIsNormalized = false);
+};
+```
+
+- **无状态**：基类不缓存曲线、不预采样。每次调用做 6 次行查找 + 6 次 `FRealCurve::Eval`，量级在微秒以内（每帧每 Pose 一次）。将来如果 profile 显示这是热点，再引入预采样缓存；现在不值得为它增加基类的成员与生命周期。
+- **行名在实现里是文件局部常量**（`GetCurveDofRowNames()`，函数内 static 数组）：`X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`。放在 .cpp 而不是头文件，避免静态初始化顺序问题，也让基类头文件保持干净。
+- **子类只声明引用**：曲线表存在各效果的 params 里（`TObjectPtr<UCurveTable>`，可选），求值时直接传给基类函数 → 基类不新增任何成员，“一个效果一份配置”的不变式不变。
+- **缺行告警**：函数内部按自由度各有一个 `static bool`，每个自由度只告警一次（不是每张表一次）。
+
+### 4.6.4 语义与降级
+
+- **乘性**：`Location = RawLocation * Sample.Location`，`Rotation = RawRotation * Sample.Rotation`（逐轴）。
+- **时间域两种**：`bIsNormalized == true` → `Time` 是归一化进度，会被 clamp 到 [0,1]；`bIsNormalized == false` → `Time` 是真实秒数，直接用（曲线按秒创作时用这个）。Recoil 用归一化进度（`CurrentRecoilTime / RecoilAnimTime`，同一条曲线能跨不同 `RecoilAnimTime` 复用）。
+- **系数不强制范围**：允许 >1（超调）、<0（反向）。
+- **缺行 → 保留原始值**（相当于系数 1.0）+ 按自由度各 Warning 一次；行名拼错与缺行同处理。
+- **没有曲线表 → 原样返回原始值**（中性形状）；Recoil 据此跳过 kick（与旧版“无曲线不踢”一致）。
+- **与旧实现等价**：旧 Recoil 是 `Lerp(0, Target, alpha)` = `Target * alpha`（一条曲线驱动 6 轴），把旧曲线复制进 6 行 → 逐轴等价，迁移零手感变化。
+- **渐进偏移不接曲线**：它的时间基是“随连发累积”，不是单次归一化进度。
+- **旋转的旧打包**：profile 里的 `RecoilRotationOffset` 是 `FVector`（旧组件共用，改类型会牵连死代码），在 Recoil animator 里**显式拆包**：`X → Pitch`、`Y → Yaw`、`Z → Roll`，再交给基类函数逐轴乘系数。
+
+### 4.6.5 GC 与内存
+
+- params 里的 `TObjectPtr<UCurveTable>` 与 `TObjectPtr<UCurveFloat>` 同理：藏在 `TInstancedStruct` 里也会被 GC 追踪（保活链见 5.3，曲线表走同一条 `AddPropertyReferencesWithStructARO` 路径）。
+- `UCurveTable` 是**共享资产**：多个 Pose / 多把枪引用同一张表是正常用法，不会产生副本。基类不缓存曲线（每次采样现查现算），所以也不存在“缓存的曲线指针悬空”的问题。
+
+### 4.6.6 适用范围
+
+| 效果 | 接曲线 | 原因 |
+| --- | --- | --- |
+| Recoil（kick） | ✅ 首个接入 | 事件触发 + 固定时长 + 归一化进度 |
+| Recoil（渐进偏移） | ❌ | 时间基是“随连发累积” |
+| Bob | ❌ | 相位连续（正弦 + 噪声），不是时间进度曲线 |
+| Sway / MovementOffset | ❌ | 输入驱动（朝向变化 / 移动输入） |
+| Jump / Tilt | 待定 | 状态机 + 插值率；后续可用“归一化进度曲线”替换线性 Lerp 的手感 |
+
+---
+
 ## 5. 数据生命周期与内存
 
 ### 5.1 params 值拷贝 + 加载期实例化
@@ -573,7 +664,7 @@ for Config in Pose.Animators:
     RuntimePoses[PoseIndex].Animators.Add(Animator)
 ```
 
-- 非 params 的资产引用（`UCurveFloat` / `TSubclassOf` 等）仍然共享（资产本身不可变，无所谓副本）。
+- 非 params 的资产引用（`UCurveFloat` / `UCurveTable` / `TSubclassOf` 等）仍然共享（资产本身不可变，无所谓副本）。
 
 ### 5.2 InstancedStruct 约束（关键）
 
@@ -592,7 +683,7 @@ for Config in Pose.Animators:
 | 数据 | 类型 | 谁保活 | 回收方式 |
 | --- | --- | --- | --- |
 | `RuntimePoses` 里的 animator | `UObject` | `UPROPERTY() TArray<FWeaponPoseRuntime>` → `UPROPERTY() TArray<TObjectPtr<UWeaponAnimatorBase>>` | `RuntimePoses.Reset()` 后不可达 → 下次 GC 回收 |
-| params 里的 `TObjectPtr<UCurveFloat>` 等 | 对象引用，藏在 `TInstancedStruct` 内 | 见下 | 引用计数归零后 GC 回收 |
+| params 里的 `TObjectPtr<UCurveFloat>` / `TObjectPtr<UCurveTable>` 等 | 对象引用，藏在 `TInstancedStruct` 内 | 见下 | 引用计数归零后 GC 回收 |
 | params 的**数据本体** | `FInstancedStruct` 的 `FMemory::Malloc` 内存 | **不参与 GC** | `~FInstancedStruct` → `Reset()` → `DestroyStruct` + `FMemory::Free`，**确定性释放** |
 
 **`TInstancedStruct` 里的对象引用确实会被 GC 追踪**（5.8 源码核对，完整链路）：
@@ -609,7 +700,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
   → TObjectPtr<UCurveFloat> 被当作强引用收集
 ```
 
-`FInstancedStruct` 的 `TStructOpsTypeTraits` 开了 `WithAddStructReferencedObjects = true`，所以上面第 4 步成立。**因此曲线资产不会因为被包在 InstancedStruct 里而丢失引用。**
+`FInstancedStruct` 的 `TStructOpsTypeTraits` 开了 `WithAddStructReferencedObjects = true`，所以上面第 4 步成立。**因此曲线资产不会因为被包在 InstancedStruct 里而丢失引用**（`UCurveTable` 同理，见 4.6.5）。
 
 **Outer 不保活子对象**：UE 的 GC **从不遍历 Outer 链**（`GarbageCollection.cpp` 里 `GetOuter` 只出现在 `FReferenceFinder::LimitOuter`，与可达性分析无关）。所以 animator 的 Outer 是组件这件事**不会**让它们泄漏；真正保活它们的是 `RuntimePoses` 的 UPROPERTY。丢掉 `RuntimePoses` 就会真的被回收。
 
@@ -650,6 +741,12 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 5. 根旋转时效果层位移跟着转、根位移本身不被旋转。验算：Root = yaw 90 + `(0,0,50)`、Effect = `(100,0,0)` ⇒ `(0,100,50)`。
 6. **Bob 相位连续性**（回归项）：把 `BlendInterpolationRate` / `BobInterpolationRate` 调大让平滑失效，从静止拉到满速移动，观察每帧位移变化是否始终远小于 1 个单位。写成 `Time × Frequency` 的旧实现在 `Time` 很大时每帧会跳好几个单位。
 
+曲线采样（见 4.6）：
+
+7. **迁移等价性**：把旧曲线复制进新表的 6 行 → 同一 `RecoilAnimTime`、同一 `RecoilOffset` 下，kick 的逐帧位移/旋转与改造前一致。
+8. **缺行降级**：删掉 `Yaw` 行 → 只 Warning 一次；Yaw 轴保持原始值（静态），其余 5 轴仍按曲线。
+9. **无曲线表**：不配曲线表 → Recoil 跳过 kick（与改造前一致）。
+
 ---
 
 ## 6. 旧代码迁移映射
@@ -679,7 +776,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | Animator | 对应旧实现 | 驱动 | 备注 |
 | --- | --- | --- | --- |
 | `UWeaponAnimator_FixedDelta` | `BaseStates` | 静态 | 放数组首位即基座 |
-| `UWeaponAnimator_Recoil` | `UpdateRecoil` / `StartRecoilAnim` | `IWeaponFireAnimator::OnFire` + `RecoilCurve` | kick 曲线 + 渐进偏移 + 恢复；预设就是它自己的 `Recoil` 配置。**已修**：kick 结束后显式恢复曲线残留值（不依赖曲线回到 0）；渐进偏移改为「每发后累积 `RecoilAnimTime`」，不再被 kick 曲线 gate 住。`FWeaponRecoilStruct::RecoilCameraShakeClass` 字段保留但新组件不用（没有副作用通道）—— 它是旧组件 `CPP_WeaponAnimComponent_OLD` 还在读的字段，删旧组件时一起删 |
+| `UWeaponAnimator_Recoil` | `UpdateRecoil` / `StartRecoilAnim` | `IWeaponFireAnimator::OnFire` + `RecoilCurveTable` | kick 曲线 + 渐进偏移 + 恢复；预设就是它自己的 `Recoil` 配置。**已修**：kick 结束后显式恢复曲线残留值（不依赖曲线回到 0）；渐进偏移改为「每发后累积 `RecoilAnimTime`」，不再被 kick 曲线 gate 住。`FWeaponRecoilStruct::RecoilCameraShakeClass` 字段保留但新组件不用（没有副作用通道）—— 它是旧组件 `CPP_WeaponAnimComponent_OLD` 还在读的字段，删旧组件时一起删。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6 |
 | `UWeaponAnimator_Bob` | `UpdateBob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
 | `UWeaponAnimator_Sway` | `UpdateSway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp。**已修**：输入已归一化到 60 Hz 参考帧，幅度不再随帧率变化 |
 | `UWeaponAnimator_MovementOffset` | `UpdateMovementOffset` | `Spec.InputVector` | 是否在开镜时淡出由 Pose 决定（换配置或去掉该 Animator），不再内建 ADS 判断。**已修**：组件把世界空间输入转成 aim 空间 |
@@ -751,6 +848,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 - [x] 瞄准 Pose + 每 Animator 独立锚点
 - [x] Pose 切换（`SetTargetPose`）与最终 Transform Blend（冻结快照源，中途打断不回跳）
 - [ ] 后坐镜头震动 / 力反馈 —— 需要组件的第二条通道（**通道设计待定**，目前什么都不做）
+- [x] 6 自由度曲线采样（`UCurveTable` + 固定行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`，读表函数放 `UWeaponAnimatorBase`）—— **已实现**，见 §4.6
 - [ ] 编辑器预览（`OnConstruction` 构建 + `bTickInEditor`）
 - [ ] 创建 `UWeaponAnimDefinition` 资产并在 PIE 里跑通一次
 - [ ] 删除旧组件（含 `LazarusProtocolCharacter.h` 的过期前置声明与 include）
@@ -765,6 +863,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | 事项 | 状态 | 说明 |
 | --- | --- | --- |
 | 旋转合成方式 | 已定 | Animator 内部 FQuat 连乘，对外配置 FRotator |
+| 6 自由度曲线采样 | **已实现** | `UCurveTable` + 固定行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`（一张表 = 一个效果）；曲线只给**乘性形状**，幅度仍走手动原始值；时间域可选（`bIsNormalized`：归一化进度 / 真实秒数）；读表函数 `SampleCurveTransform` 放 `UWeaponAnimatorBase`；缺行 → 保留原始值 + Warning。详见 §4.6 |
 | 位移与旋转的合成位置 | 已定 | 公式在 Animator（基类 `Evaluate` 收尾），Pose 只做**链式相乘** |
 | 链式顺序依赖 | 已定 | 数组靠前 = 更外层；靠前者旋转会带动靠后者位移（二阶量），大幅旋转放根上 |
 | 基座识别 | 已定 | 不加根字段/标记，数组第 0 个即基座；`BuildRuntimeAnimators` 只查 Pose 非空 / 名字非空且不重复 |

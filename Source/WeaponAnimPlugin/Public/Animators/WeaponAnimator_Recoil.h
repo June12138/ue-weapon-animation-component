@@ -8,7 +8,7 @@
 #include "Animators/WeaponAnimatorInterfaces.h"
 #include "WeaponAnimator_Recoil.generated.h"
 
-class UCurveFloat;
+class UCurveTable;
 
 /** Recoil parameters (ported from UCPP_WeaponAnimComponent_OLD) */
 USTRUCT(BlueprintType)
@@ -68,25 +68,32 @@ struct WEAPONANIMPLUGIN_API FWeaponRecoilParams : public FWeaponAnimatorParamsBa
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil")
 	FWeaponRecoilStruct Recoil;
 
-	/** Duration of one kick; the curve is sampled over [0, 1] of this time */
+	/** Duration of one kick; the curve table is sampled over [0, 1] of this time */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil")
 	float RecoilAnimTime = 0.2f;
 
-	/** Kick curve, sampled with time / RecoilAnimTime. Without a curve no kick is played */
+	/**
+	 * Kick curve table, sampled over [0, 1] of RecoilAnimTime.
+	 *
+	 * One row per degree of freedom, with the fixed row names X / Y / Z / Roll / Pitch / Yaw.
+	 * Every row holds a normalized shape (usually 0 -> 1 -> 0) that scales the raw values of the
+	 * profile, so the amplitudes stay hand-configured and the curve only shapes them.
+	 * Without a table no kick is played.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Recoil")
-	TObjectPtr<UCurveFloat> RecoilCurve = nullptr;
+	TObjectPtr<UCurveTable> RecoilCurveTable = nullptr;
 };
 
 /**
- * Weapon recoil: fire kick driven by a curve, plus a progressive part that keeps
+ * Weapon recoil: fire kick driven by a curve table, plus a progressive part that keeps
  * accumulating during the kick and recovers afterwards.
  *
  * Event driven (nothing happens until OnFire is broadcast) and self-contained: the params are
  * this animator's own, so per-weapon / per-stance recoil is expressed by different poses
  * (or by different params instances), not by a runtime name lookup.
  *
- * The kick itself has no explicit end state: once the curve has been sampled to its end the
- * animator recovers whatever the curve left behind, so a curve that does not return to zero
+ * The kick itself has no explicit end state: once the curve table has been sampled to its end the
+ * animator recovers whatever the curves left behind, so a curve that does not return to zero
  * cannot leave the weapon permanently offset.
  */
 UCLASS()
@@ -117,6 +124,6 @@ protected:
 	float GradualAccumulateTime = 0.f;
 
 private:
-	/** Missing-curve warning is printed once instead of once per shot */
-	bool bWarnedMissingCurve = false;
+	/** Missing curve table warning is printed once instead of once per shot */
+	bool bWarnedMissingCurveTable = false;
 };

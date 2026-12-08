@@ -9,6 +9,8 @@
 #include "StructUtils/InstancedStruct.h"
 #include "WeaponAnimatorBase.generated.h"
 
+class UCurveTable;
+
 /**
  * A single animation effect.
  *
@@ -54,6 +56,22 @@ public:
 protected:
 	/** Resolved from the params at Init; used by Evaluate for the anchor correction */
 	FName AnchorName;
+
+	/**
+	 * Samples the six degree-of-freedom curves of a curve table and returns the shaped transform.
+	 *
+	 * The row names are fixed: X / Y / Z for the translation axes and Roll / Pitch / Yaw for the
+	 * rotation axes. Every curve is a normalized shape that scales the matching raw value, so the
+	 * amplitudes stay hand-configured and the curve only shapes them.
+	 *
+	 * Time is the progress of the effect: a normalized value in [0, 1] when bIsNormalized is true,
+	 * a real time in seconds when it is false (curves authored over seconds). Without a curve table
+	 * (or without a usable row) the raw values are returned unchanged.
+	 */
+	static FTransform SampleCurveTransform(const UCurveTable* CurveTable, float Time = 0.f,
+	                                        const FVector& RawLocation = FVector::ZeroVector,
+	                                        const FRotator& RawRotation = FRotator::ZeroRotator,
+	                                        bool bIsNormalized = false);
 
 	/**
 	 * Ease-out alpha shared by all ported legacy effects: 1 - (1 - dt * Rate)^2.

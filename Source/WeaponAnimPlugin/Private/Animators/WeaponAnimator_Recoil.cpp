@@ -3,7 +3,6 @@
 
 #include "Animators/WeaponAnimator_Recoil.h"
 
-#include "Curves/CurveFloat.h"
 #include "StructUtils/InstancedStruct.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimRecoil, Log, All);
@@ -34,12 +33,12 @@ void UWeaponAnimator_Recoil::OnFire()
 	// depend on the kick being playable.
 	GradualAccumulateTime = FMath::Max(Params.RecoilAnimTime, 0.f);
 
-	if (!Params.RecoilCurve)
+	if (!Params.RecoilCurveTable)
 	{
-		if (!bWarnedMissingCurve)
+		if (!bWarnedMissingCurveTable)
 		{
-			UE_LOG(LogWeaponAnimRecoil, Warning, TEXT("%s: RecoilCurve is not set, the kick is skipped"), *GetName());
-			bWarnedMissingCurve = true;
+			UE_LOG(LogWeaponAnimRecoil, Warning, TEXT("%s: RecoilCurveTable is not set, the kick is skipped"), *GetName());
+			bWarnedMissingCurveTable = true;
 		}
 		bIsPlayingRecoil = false;
 		return;
@@ -58,16 +57,26 @@ FTransform UWeaponAnimator_Recoil::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	const float DeltaTime = Spec.DeltaTime;
 
-	if (bIsPlayingRecoil && Params.RecoilCurve)
+	if (bIsPlayingRecoil)
 	{
 		CurrentRecoilTime = FMath::Clamp(CurrentRecoilTime + DeltaTime, 0.f, Params.RecoilAnimTime);
 
-		const float Alpha = Params.RecoilCurve->GetFloatValue(
-			CurrentRecoilTime / FMath::Max(Params.RecoilAnimTime, KINDA_SMALL_NUMBER));
+		const float NormalizedTime = CurrentRecoilTime / FMath::Max(Params.RecoilAnimTime, KINDA_SMALL_NUMBER);
 
-		CurrentRecoilOffset = FMath::Lerp(FVector::ZeroVector, KickTarget, Alpha);
-		const FVector RotationVector = FMath::Lerp(FVector::ZeroVector, KickRotationTarget, Alpha);
-		RecoilRotation = FRotator(RotationVector.X, RotationVector.Y, RotationVector.Z);
+		// The curves only shape the kick: the raw values (plus the per shot jitter) stay the
+		// amplitudes and the sampled curves scale them per axis.
+		//
+		// The legacy profile packs the rotation into a vector as (X = Pitch, Y = Yaw, Z = Roll),
+		// while the curve rows are named. Unpack it explicitly instead of relying on the packing.
+		FRotator TargetRotation;
+		TargetRotation.Pitch = KickRotationTarget.X;
+		TargetRotation.Yaw = KickRotationTarget.Y;
+		TargetRotation.Roll = KickRotationTarget.Z;
+
+		const FTransform Shaped = SampleCurveTransform(Params.RecoilCurveTable, NormalizedTime, KickTarget, TargetRotation, /*bIsNormalized*/ true);
+
+		CurrentRecoilOffset = Shaped.GetLocation();
+		RecoilRotation = Shaped.GetRotation().Rotator();
 
 		if (CurrentRecoilTime >= Params.RecoilAnimTime)
 		{
