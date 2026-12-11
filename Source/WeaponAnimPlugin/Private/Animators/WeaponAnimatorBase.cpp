@@ -8,46 +8,87 @@
 #include "Curves/RichCurve.h"
 #include "Engine/CurveTable.h"
 #include "StructUtils/InstancedStruct.h"
+#include "UObject/ObjectKey.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimCurve, Log, All);
 
 namespace
 {
-	/** Row names of the six degrees of freedom. Fixed by design: one curve table describes one effect. */
-	const FName* GetCurveDofRowNames()
+	/** The six degrees of freedom a curve table describes. */
+	enum class ECurveDof : uint8
 	{
-		static const FName RowNames[6] =
+		LocationX,
+		LocationY,
+		LocationZ,
+		Roll,
+		Pitch,
+		Yaw,
+		Count
+	};
+
+	/** A degree of freedom and the curve table row that shapes it. */
+	struct FCurveDofRow
+	{
+		ECurveDof Dof;
+		const TCHAR* RowName;
+	};
+
+	/**
+	 * One entry per degree of freedom. The row names are fixed by design (one curve table
+	 * describes one effect) and the rows are always looked up by name, never by index.
+	 */
+	const FCurveDofRow* GetCurveDofRows()
+	{
+		static const FCurveDofRow Rows[static_cast<uint8>(ECurveDof::Count)] =
 		{
-			FName(TEXT("X")),
-			FName(TEXT("Y")),
-			FName(TEXT("Z")),
-			FName(TEXT("Roll")),
-			FName(TEXT("Pitch")),
-			FName(TEXT("Yaw"))
+			{ ECurveDof::LocationX, TEXT("X") },
+			{ ECurveDof::LocationY, TEXT("Y") },
+			{ ECurveDof::LocationZ, TEXT("Z") },
+			{ ECurveDof::Roll,      TEXT("Roll") },
+			{ ECurveDof::Pitch,     TEXT("Pitch") },
+			{ ECurveDof::Yaw,       TEXT("Yaw") },
 		};
-		return RowNames;
+		return Rows;
+	}
+
+	constexpr int32 CurveDofCount = static_cast<int32>(ECurveDof::Count);
+
+	/** The rows the table really has, listed in the missing-row report so a typo becomes visible. */
+	FString GetCurveTableRowNames(const UCurveTable* CurveTable)
+	{
+		TArray<FString> RowNames;
+		RowNames.Reserve(CurveTable->GetRowMap().Num());
+		for (const TPair<FName, FRealCurve*>& Row : CurveTable->GetRowMap())
+		{
+			RowNames.Add(Row.Key.ToString());
+		}
+		RowNames.Sort();
+		return FString::Join(RowNames, TEXT(", "));
 	}
 
 	/**
-	 * Evaluates one curve row and scales the matching raw value.
-	 * A missing row keeps the raw value (neutral shape) and is reported once.
+	 * Bit mask of the degrees of freedom already reported as missing, per curve table.
+	 *
+	 * The mask is keyed by the table: one global flag per degree of freedom would silence every
+	 * table after the first one that misses a row.
 	 */
-	float SampleCurveDof(const UCurveTable* CurveTable, const FName& RowName, float NormalizedTime, float RawValue, bool& bWarnedMissing)
+	TMap<FObjectKey, uint8>& GetMissingRowMasks()
 	{
-		FRealCurve* Curve = CurveTable->FindCurve(RowName, TEXT("WeaponAnim"), /*bWarnIfNotFound*/ false);
-		if (!Curve)
+		static TMap<FObjectKey, uint8> Masks;
+
+		// The tables are few, but they come and go with the poses: drop the dead ones.
+		if (Masks.Num() > 32)
 		{
-			if (!bWarnedMissing)
+			for (auto It = Masks.CreateIterator(); It; ++It)
 			{
-				bWarnedMissing = true;
-				UE_LOG(LogWeaponAnimCurve, Warning,
-					TEXT("Curve table '%s' has no row '%s'; this axis keeps its raw value"),
-					*CurveTable->GetPathName(), *RowName.ToString());
+				if (It.Key().ResolveObjectPtr() == nullptr)
+				{
+					It.RemoveCurrent();
+				}
 			}
-			return RawValue;
 		}
 
-		return RawValue * Curve->Eval(NormalizedTime, 1.f);
+		return Masks;
 	}
 }
 
@@ -59,24 +100,59 @@ FTransform UWeaponAnimatorBase::SampleCurveTransform(const UCurveTable* CurveTab
 		return FTransform(RawRotation, RawLocation);
 	}
 
-	// A missing row is reported once per degree of freedom (not per table).
-	static bool bWarnedMissing[6] = { false, false, false, false, false, false };
-
 	// A normalized progress is clamped to the unit range; a real time is used as it is, so curves
 	// authored over seconds are read correctly as well.
 	const float SampleTime = bIsNormalized ? FMath::Clamp(Time, 0.f, 1.f) : Time;
 
-	const FName* RowNames = GetCurveDofRowNames();
+	// The raw value of every degree of freedom, in the order of the rows below.
+	const float RawValues[CurveDofCount] =
+	{
+		RawLocation.X, RawLocation.Y, RawLocation.Z,
+		RawRotation.Roll, RawRotation.Pitch, RawRotation.Yaw
+	};
 
-	const float X = SampleCurveDof(CurveTable, RowNames[0], SampleTime, RawLocation.X, bWarnedMissing[0]);
-	const float Y = SampleCurveDof(CurveTable, RowNames[1], SampleTime, RawLocation.Y, bWarnedMissing[1]);
-	const float Z = SampleCurveDof(CurveTable, RowNames[2], SampleTime, RawLocation.Z, bWarnedMissing[2]);
+	float ShapedValues[CurveDofCount];
 
-	const float Roll = SampleCurveDof(CurveTable, RowNames[3], SampleTime, RawRotation.Roll, bWarnedMissing[3]);
-	const float Pitch = SampleCurveDof(CurveTable, RowNames[4], SampleTime, RawRotation.Pitch, bWarnedMissing[4]);
-	const float Yaw = SampleCurveDof(CurveTable, RowNames[5], SampleTime, RawRotation.Yaw, bWarnedMissing[5]);
+	const FCurveDofRow* Rows = GetCurveDofRows();
+	const FObjectKey TableKey(CurveTable);
+	uint8 MissingRowMask = GetMissingRowMasks().FindRef(TableKey);
 
-	return FTransform(FRotator(Pitch, Yaw, Roll), FVector(X, Y, Z));
+	for (int32 Index = 0; Index < CurveDofCount; ++Index)
+	{
+		const FCurveDofRow& Row = Rows[Index];
+		const int32 DofIndex = static_cast<int32>(Row.Dof);
+		const FName RowName(Row.RowName);
+
+		// The row is read by its name; a curve table has no index-based rows.
+		const FRealCurve* Curve = CurveTable->FindCurve(RowName, TEXT("WeaponAnim"), /*bWarnIfNotFound*/ false);
+		if (!Curve)
+		{
+			// A missing row keeps the raw value (neutral shape) and is reported once per table.
+			ShapedValues[DofIndex] = RawValues[DofIndex];
+
+			const uint8 RowBit = static_cast<uint8>(1u << DofIndex);
+			if ((MissingRowMask & RowBit) == 0)
+			{
+				MissingRowMask |= RowBit;
+				UE_LOG(LogWeaponAnimCurve, Warning,
+					TEXT("Curve table '%s' has no row '%s'; this axis keeps its raw value (rows in this table: %s)"),
+					*CurveTable->GetPathName(), *RowName.ToString(), *GetCurveTableRowNames(CurveTable));
+			}
+			continue;
+		}
+
+		ShapedValues[DofIndex] = RawValues[DofIndex] * Curve->Eval(SampleTime, 1.f);
+	}
+
+	GetMissingRowMasks().FindOrAdd(TableKey) = MissingRowMask;
+
+	return FTransform(
+		FRotator(ShapedValues[static_cast<int32>(ECurveDof::Pitch)],
+		         ShapedValues[static_cast<int32>(ECurveDof::Yaw)],
+		         ShapedValues[static_cast<int32>(ECurveDof::Roll)]),
+		FVector(ShapedValues[static_cast<int32>(ECurveDof::LocationX)],
+		        ShapedValues[static_cast<int32>(ECurveDof::LocationY)],
+		        ShapedValues[static_cast<int32>(ECurveDof::LocationZ)]));
 }
 
 void UWeaponAnimatorBase::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& Params)

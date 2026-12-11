@@ -617,16 +617,16 @@ protected:
 ```
 
 - **无状态**：基类不缓存曲线、不预采样。每次调用做 6 次行查找 + 6 次 `FRealCurve::Eval`，量级在微秒以内（每帧每 Pose 一次）。将来如果 profile 显示这是热点，再引入预采样缓存；现在不值得为它增加基类的成员与生命周期。
-- **行名在实现里是文件局部常量**（`GetCurveDofRowNames()`，函数内 static 数组）：`X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`。放在 .cpp 而不是头文件，避免静态初始化顺序问题，也让基类头文件保持干净。
+- **行名在实现里是文件局部常量**（`GetCurveDofRows()`，函数内 static 数组，每项是「自由度 + 行名」）：`X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`。放在 .cpp 而不是头文件，避免静态初始化顺序问题，也让基类头文件保持干净。取行一律用 `FindCurve(RowName, ...)`（`TMap<FName, FRealCurve*>` 查表），**没有按下标取行**。
 - **子类只声明引用**：曲线表存在各效果的 params 里（`TObjectPtr<UCurveTable>`，可选），求值时直接传给基类函数 → 基类不新增任何成员，“一个效果一份配置”的不变式不变。
-- **缺行告警**：函数内部按自由度各有一个 `static bool`，每个自由度只告警一次（不是每张表一次）。
+- **缺行告警**：按「曲线表 + 自由度」各告警一次（掩码表以 `FObjectKey` 为键，避免第一张表缺行后其他表全部静默）；告警里会列出这张表实际有的行名，行名拼错（如 `Pich`）一眼可见。
 
 ### 4.6.4 语义与降级
 
 - **乘性**：`Location = RawLocation * Sample.Location`，`Rotation = RawRotation * Sample.Rotation`（逐轴）。
 - **时间域两种**：`bIsNormalized == true` → `Time` 是归一化进度，会被 clamp 到 [0,1]；`bIsNormalized == false` → `Time` 是真实秒数，直接用（曲线按秒创作时用这个）。Recoil 用归一化进度（`CurrentRecoilTime / RecoilAnimTime`，同一条曲线能跨不同 `RecoilAnimTime` 复用）。
 - **系数不强制范围**：允许 >1（超调）、<0（反向）。
-- **缺行 → 保留原始值**（相当于系数 1.0）+ 按自由度各 Warning 一次；行名拼错与缺行同处理。
+- **缺行 → 保留原始值**（相当于系数 1.0）+ 按「曲线表 + 自由度」各 Warning 一次；行名拼错与缺行同处理。
 - **没有曲线表 → 原样返回原始值**（中性形状）；Recoil 据此跳过 kick（与旧版“无曲线不踢”一致）。
 - **与旧实现等价**：旧 Recoil 是 `Lerp(0, Target, alpha)` = `Target * alpha`（一条曲线驱动 6 轴），把旧曲线复制进 6 行 → 逐轴等价，迁移零手感变化。
 - **渐进偏移不接曲线**：它的时间基是“随连发累积”，不是单次归一化进度。

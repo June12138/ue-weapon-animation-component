@@ -67,6 +67,10 @@ protected:
 	 * Time is the progress of the effect: a normalized value in [0, 1] when bIsNormalized is true,
 	 * a real time in seconds when it is false (curves authored over seconds). Without a curve table
 	 * (or without a usable row) the raw values are returned unchanged.
+	 *
+	 * The rows are looked up by name (X / Y / Z / Roll / Pitch / Yaw); a row the table does not
+	 * have is reported once per table, together with the rows the table does have, so a
+	 * misspelled row name shows up instead of silently shaping nothing.
 	 */
 	static FTransform SampleCurveTransform(const UCurveTable* CurveTable, float Time = 0.f,
 	                                        const FVector& RawLocation = FVector::ZeroVector,
