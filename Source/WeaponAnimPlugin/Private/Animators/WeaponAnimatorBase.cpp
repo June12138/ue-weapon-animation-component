@@ -179,6 +179,14 @@ FVector UWeaponAnimatorBase::JitterVector(const FVector& Value, const FVector& J
 		FMath::RandRange(Value.Z - Jitter.Z * 0.5f, Value.Z + Jitter.Z * 0.5f));
 }
 
+FRotator UWeaponAnimatorBase::JitterRotator(const FRotator& Value, const FRotator& Jitter)
+{
+	return FRotator(
+		FMath::RandRange(Value.Pitch - Jitter.Pitch * 0.5f, Value.Pitch + Jitter.Pitch * 0.5f),
+		FMath::RandRange(Value.Yaw - Jitter.Yaw * 0.5f, Value.Yaw + Jitter.Yaw * 0.5f),
+		FMath::RandRange(Value.Roll - Jitter.Roll * 0.5f, Value.Roll + Jitter.Roll * 0.5f));
+}
+
 FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	// Pivot correction for rotating about an anchor: L' = L + (A - Q * A)

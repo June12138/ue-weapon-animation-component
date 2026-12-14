@@ -5,15 +5,15 @@
 #include "CoreMinimal.h"
 #include "WeaponAnimatorBase.h"
 #include "Animators/WeaponAnimatorInterfaces.h"
-#include "WeaponAnimator_Tilt.generated.h"
+#include "WeaponTiltAnimator_Roll.generated.h"
 
 /** Tilt animator params */
 USTRUCT(BlueprintType)
-struct WEAPONANIMPLUGIN_API FWeaponTiltParams : public FWeaponAnimatorParamsBase
+struct WEAPONANIMPLUGIN_API FWeaponTiltRollParams : public FWeaponAnimatorParamsBase
 {
 	GENERATED_BODY()
 
-	FWeaponTiltParams();
+	FWeaponTiltRollParams();
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tilt")
 	float TiltInterpolationRate = 5.f;
@@ -37,7 +37,7 @@ struct WEAPONANIMPLUGIN_API FWeaponTiltParams : public FWeaponAnimatorParamsBase
  * drives it.
  */
 UCLASS()
-class WEAPONANIMPLUGIN_API UWeaponAnimator_Tilt : public UWeaponAnimatorBase, public IWeaponTiltAnimator
+class WEAPONANIMPLUGIN_API UWeaponTiltAnimator_Roll : public UWeaponAnimatorBase, public IWeaponTiltAnimator
 {
 	GENERATED_BODY()
 public:
@@ -54,7 +54,7 @@ public:
 
 protected:
 	UPROPERTY()
-	FWeaponTiltParams Params;
+	FWeaponTiltRollParams Params;
 
 	/** -1 = left, 1 = right, 0 = none (gameplay state, not a params switch) */
 	int32 TiltDirection = 0;

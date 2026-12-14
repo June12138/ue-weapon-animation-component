@@ -1,31 +1,31 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 
-#include "Animators/WeaponAnimator_Tilt.h"
+#include "Animators/WeaponTiltAnimator_Roll.h"
 
 #include "StructUtils/InstancedStruct.h"
 
-FWeaponTiltParams::FWeaponTiltParams()
+FWeaponTiltRollParams::FWeaponTiltRollParams()
 {
-	AssociatedAnimatorClass = UWeaponAnimator_Tilt::StaticClass();
+	AssociatedAnimatorClass = UWeaponTiltAnimator_Roll::StaticClass();
 }
 
-void UWeaponAnimator_Tilt::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
+void UWeaponTiltAnimator_Roll::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
 {
 	Super::Init(InParams);
 
-	if (const FWeaponTiltParams* Loaded = InParams.GetPtr<FWeaponTiltParams>())
+	if (const FWeaponTiltRollParams* Loaded = InParams.GetPtr<FWeaponTiltRollParams>())
 	{
 		Params = *Loaded;
 	}
 }
 
-void UWeaponAnimator_Tilt::OnTiltChanged(int32 Direction)
+void UWeaponTiltAnimator_Roll::OnTiltChanged(int32 Direction)
 {
 	TiltDirection = FMath::Clamp(Direction, -1, 1);
 }
 
-FTransform UWeaponAnimator_Tilt::Evaluate(const FWeaponAnimEvalSpec& Spec)
+FTransform UWeaponTiltAnimator_Roll::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	const float Alpha = ComputeInterpAlpha(Spec.DeltaTime, Params.TiltInterpolationRate);
 
@@ -55,7 +55,7 @@ FTransform UWeaponAnimator_Tilt::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	return Super::Evaluate(Spec);
 }
 
-void UWeaponAnimator_Tilt::ResetState()
+void UWeaponTiltAnimator_Roll::ResetState()
 {
 	Super::ResetState();
 

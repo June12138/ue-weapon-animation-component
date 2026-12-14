@@ -1,26 +1,26 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 
-#include "Animators/WeaponAnimator_Jump.h"
+#include "Animators/WeaponJumpAnimator_Offset.h"
 
 #include "StructUtils/InstancedStruct.h"
 
-FWeaponJumpParams::FWeaponJumpParams()
+FWeaponJumpOffsetParams::FWeaponJumpOffsetParams()
 {
-	AssociatedAnimatorClass = UWeaponAnimator_Jump::StaticClass();
+	AssociatedAnimatorClass = UWeaponJumpAnimator_Offset::StaticClass();
 }
 
-void UWeaponAnimator_Jump::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
+void UWeaponJumpAnimator_Offset::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
 {
 	Super::Init(InParams);
 
-	if (const FWeaponJumpParams* Loaded = InParams.GetPtr<FWeaponJumpParams>())
+	if (const FWeaponJumpOffsetParams* Loaded = InParams.GetPtr<FWeaponJumpOffsetParams>())
 	{
 		Params = *Loaded;
 	}
 }
 
-void UWeaponAnimator_Jump::OnJumpStart()
+void UWeaponJumpAnimator_Offset::OnJumpStart()
 {
 	if (JumpState == EWeaponJumpState::Default)
 	{
@@ -28,7 +28,7 @@ void UWeaponAnimator_Jump::OnJumpStart()
 	}
 }
 
-void UWeaponAnimator_Jump::OnJumpMidAir()
+void UWeaponJumpAnimator_Offset::OnJumpMidAir()
 {
 	if (JumpState != EWeaponJumpState::Start)
 	{
@@ -36,7 +36,7 @@ void UWeaponAnimator_Jump::OnJumpMidAir()
 	}
 }
 
-void UWeaponAnimator_Jump::OnJumpEnd()
+void UWeaponJumpAnimator_Offset::OnJumpEnd()
 {
 	if (JumpState == EWeaponJumpState::MidAir || JumpState == EWeaponJumpState::Start)
 	{
@@ -44,7 +44,7 @@ void UWeaponAnimator_Jump::OnJumpEnd()
 	}
 }
 
-void UWeaponAnimator_Jump::UpdateJumpState()
+void UWeaponJumpAnimator_Offset::UpdateJumpState()
 {
 	switch (JumpState)
 	{
@@ -78,7 +78,7 @@ void UWeaponAnimator_Jump::UpdateJumpState()
 	}
 }
 
-FTransform UWeaponAnimator_Jump::Evaluate(const FWeaponAnimEvalSpec& Spec)
+FTransform UWeaponJumpAnimator_Offset::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	UpdateJumpState();
 
@@ -89,7 +89,7 @@ FTransform UWeaponAnimator_Jump::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	return Super::Evaluate(Spec);
 }
 
-void UWeaponAnimator_Jump::ResetState()
+void UWeaponJumpAnimator_Offset::ResetState()
 {
 	Super::ResetState();
 

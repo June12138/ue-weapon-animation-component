@@ -25,7 +25,7 @@ Component.Tick
   └─ 输出最终 Transform
 ```
 
-**为什么必须全量求值**：Animator 持有运行时状态（后坐 kick / 渐进偏移、Bob 相位、Jump 状态机、Tilt 平滑）。只求值参与 Blend 的 Pose 会让其余 Pose 的状态冻结 —— 更糟的是事件仍然广播给全部 Pose，于是休眠 Pose 的 Recoil 收到 `OnFire()` 后 `bIsPlayingRecoil = true` 但 `CurrentRecoilTime` 永远停在 0，切到该 Pose 的那一帧会凭空播一次 kick。全量求值一次解决「状态冻结」「切 Pose 跳变」「事件与积分不同步」三个问题，代价只有 N(Pose) × M(Animator) 次 `Evaluate`。
+**为什么必须全量求值**：Animator 持有运行时状态（后坐 kick / 渐进偏移、Bob 相位、Jump 状态机、Tilt 平滑）。只求值参与 Blend 的 Pose 会让其余 Pose 的状态冻结 —— 更糟的是事件仍然广播给全部 Pose，于是休眠 Pose 的 Kick 收到 `OnFire()` 后 `bIsPlayingKick = true` 但 `CurrentKickTime` 永远停在 0，切到该 Pose 的那一帧会凭空播一次 kick。全量求值一次解决「状态冻结」「切 Pose 跳变」「事件与积分不同步」三个问题，代价只有 N(Pose) × M(Animator) 次 `Evaluate`。
 
 **每个 Pose 每帧恰好一次**：重复求值会让有状态 Animator 以 2 倍速推进。这个不变量由 `EvaluateAllPoses` 的单次循环保证，不再依赖 `ActivePose == TargetPose` 的去重分支。
 
@@ -155,14 +155,19 @@ Component.Tick
 | `FWeaponFixedDeltaParams` | `UWeaponAnimator_FixedDelta` | `FTransform Delta`（基座 / 固定偏移） |
 | `FWeaponBobParams` | `UWeaponAnimator_Bob` | `IdleProfile` / `MoveProfile`（`FWeaponBobStruct`） + 三个速率；相位由 `DeltaTime` **积分** |
 | `FWeaponSwayParams` | `UWeaponAnimator_Sway` | `FWeaponSwayStruct Sway` + `SwayInterpolationRate` |
-| `FWeaponRecoilParams` | `UWeaponAnimator_Recoil` | `FWeaponRecoilStruct Recoil` + `RecoilAnimTime` + `RecoilCurveTable`（6 自由度曲线表，见下节“曲线采样”） |
-| `FWeaponJumpParams` | `UWeaponAnimator_Jump` | 7 个跳跃参数 |
+| `FWeaponFireKickParams` | `UWeaponFireAnimator_Kick` | `FWeaponFireKickStruct Kick` + `KickAnimTime` + `KickCurveTable`（6 自由度曲线表，见下节“曲线采样”）；**单次开火**的 kick |
+| `FWeaponFireGradualParams` | `UWeaponFireAnimator_Gradual` | `FWeaponFireGradualStruct Gradual` + `AccumulateTime`；**持续开火**时逐渐位移 / 旋转，不接曲线 |
+| `FWeaponJumpOffsetParams` | `UWeaponJumpAnimator_Offset` | 7 个跳跃参数 |
 | `FWeaponMovementOffsetParams` | `UWeaponAnimator_MovementOffset` | 3 个位移参数 |
-| `FWeaponTiltParams` | `UWeaponAnimator_Tilt` | `TiltInterpolationRate` / 左右偏移 / `TiltRoll` |
+| `FWeaponTiltRollParams` | `UWeaponTiltAnimator_Roll` | `TiltInterpolationRate` / 左右偏移 / `TiltRoll` |
 
-> 旧的数据块 `FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponRecoilStruct` **保持为普通聚合 struct**（不继承 params 基类），既被 params 嵌套复用，也让旧组件 `CPP_WeaponAnimComponent_OLD` 的 brace-init 继续可用。
+> **命名准则（类 + struct）**：实现了能力接口 / 有细分的 animator 用 `UWeapon<功能族>Animator_<细分>`（`UWeaponFireAnimator_Kick`、`UWeaponFireAnimator_Gradual`、`UWeaponJumpAnimator_Offset`、`UWeaponTiltAnimator_Roll`），对应配置 struct 为 `FWeapon<功能族><细分>Params` / `FWeapon<功能族><细分>Struct`（`FWeaponFireKickParams` / `FWeaponFireKickStruct`、`FWeaponFireGradualParams` / `FWeaponFireGradualStruct`、`FWeaponJumpOffsetParams`、`FWeaponTiltRollParams`）。不带接口的纯每帧 animator（`Bob` / `Sway` / `MovementOffset` / `FixedDelta`）保持扁平命名不改。裸功能族名（`UWeaponFireAnimator` 等）已被 `WeaponAnimatorInterfaces.h` 的 `UINTERFACE` 类占用，所以细分后缀不能省。
 >
-> **默认值只有一个归属**：这三个 profile struct 的默认值写在**自己的成员初始化器**里；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile` 需要覆盖，因为 Idle / Move 本来就不同）。不要在两处同时设同一个字段 —— 之前 `FWeaponRecoilStruct` 自身默认 `RecoilOffset = (-8,2,0)`、params 构造函数又改成 `(-1,0,0)`，两套默认真值并存，改哪边都容易漏。
+> 旧的数据块 `FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` **保持为普通聚合 struct**（不继承 params 基类），被 params 嵌套复用。`FWeaponRecoilStruct`（旧组件 `CPP_WeaponAnimComponent_OLD` 专用，brace-init 仍可用）已随 Recoil animator 拆分**搬到 `CPP_WeaponAnimComponent_OLD.h`**，删旧组件时一起删。
+>
+> **Kick / Gradual 拆分**：原来一个 `UWeaponAnimator_Recoil` 同时输出「kick + 渐进偏移」（在同一个 Transform 里相加），现在拆成两个独立 animator：Kick 只管单次开火，Gradual 只管持续开火。两者都实现 `IWeaponFireAnimator`，Pose 里同时挂两个即可；**合成方式从「相加」变成「链式相乘」**（顺序有语义，二阶量级，小角度下近似可交换）。
+>
+> **默认值只有一个归属**：这四个 profile struct 的默认值写在**自己的成员初始化器**里；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile` 需要覆盖，因为 Idle / Move 本来就不同）。不要在两处同时设同一个字段 —— 之前 `FWeaponRecoilStruct` 自身默认 `RecoilOffset = (-8,2,0)`、params 构造函数又改成 `(-1,0,0)`，两套默认真值并存，改哪边都容易漏。
 
 ## 职责边界（关键）
 
@@ -265,7 +270,7 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 - **`LocationOffset` 是根空间的平移量，不是点位**：它不被自身旋转带动。`A == 0` 时 `L' == L`，与旧组件 `BaseLocation + TotalOffset` 一致，旧 Base 数值可直接迁移。
 - **为什么不取轨道式**：基座的 `_FixedDelta` 通常同时带位移和旋转（如 SprintBase `(25,-1,-13)` + `(-19,-35,-24)`）。轨道式会把基座位置本身再转一圈，武器直接飞掉。
 - **需要“某点绕锚点公转”时**：`Output` 完全由子类写，只要写成 `Q·P`（P 为要公转的点），基类补偿后得到 `Q·P + (A − Q·A)`，正好就是 P 绕 A 旋转的结果。公式不变，表达力不丢。
-- **纯旋转（`L == 0`）也会产生位移**：`L' = A − Q·A`，这是期望行为——Recoil 绕肩旋转会自然带动枪身位置。验算：`A = (100,0,0)`、`Q = yaw 90°` ⇒ `L' = (100,−100,0)`，旋转后锚点仍在 `(100,0,0)` ✓。
+- **纯旋转（`L == 0`）也会产生位移**：`L' = A − Q·A`，这是期望行为——Kick 绕肩旋转会自然带动枪身位置。验算：`A = (100,0,0)`、`Q = yaw 90°` ⇒ `L' = (100,−100,0)`，旋转后锚点仍在 `(100,0,0)` ✓。
 - 每个效果可引用不同锚点，因此「后坐绕肩、Sway 绕握把、ADS 绕瞄具」可以同时成立——这是单一 Pose 级旋转中心做不到的。
 - 锚点在根空间 ⇒ 效果层会随根旋转一起转（方向正确），但不会随其它效果的旋转叠加而转动。
 - 矫正发生在基类 `Evaluate` 内：子类 override 写完 `Output` 后**必须**在末尾调用 `Super::Evaluate(Spec)`，漏调时该 Animator 会静默失去锚点矫正。
@@ -290,7 +295,7 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 
 | 接口 | 方法 | 实现者 | 说明 |
 | --- | --- | --- | --- |
-| `IWeaponFireAnimator` | `OnFire()` | Recoil | 每次开火一次 |
+| `IWeaponFireAnimator` | `OnFire()` | Kick、Gradual | 每次开火一次 |
 | `IWeaponJumpAnimator` | `OnJumpStart` / `OnJumpMidAir` / `OnJumpEnd` | Jump | 三个调用属于同一个状态机，必须成组 |
 | `IWeaponTiltAnimator` | `OnTiltChanged(int32)` | Tilt | 方向：-1 左 / 0 无 / 1 右 |
 
@@ -313,7 +318,7 @@ if (!Q.IsIdentity() && !A.IsNearlyZero())
 | 类型 | 例子 | 驱动方式 |
 | --- | --- | --- |
 | 持续型 | Sway、Bob、MovementOffset | 每帧 `Evaluate`，状态连续；只由 `ResetState()` 显式重置 |
-| 事件型 | Recoil（`IWeaponFireAnimator`）、Jump（`IWeaponJumpAnimator`）、Tilt（`IWeaponTiltAnimator`） | 由全局事件触发，组件按接口缓存分发 |
+| 事件型 | Kick / Gradual（`IWeaponFireAnimator`）、Jump（`IWeaponJumpAnimator`）、Tilt（`IWeaponTiltAnimator`） | 由全局事件触发，组件按接口缓存分发 |
 
 **相位必须积分，不能用 `Time × Frequency`**：Bob 的频率在 Idle / Move 两套 profile 之间连续插值，若相位写成 `Time × Frequency`，频率每帧变化 `dFreq` 就会让整个波形平移 `Time × dFreq`。`Time` 是自组件启动以来的累计秒数，开局 10 秒后 `dFreq = 0.01` 就是每帧 0.1 rad 的相位抖动，开局 1000 秒后是每帧 1 rad —— 玩家一起步/停步，Bob 就变成噪声。所以：
 
@@ -330,18 +335,18 @@ NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
 
 # 曲线采样（CurveTable）
 
-> **状态：已实现**（读表与采样在 `UWeaponAnimatorBase`，首个接入者是 `UWeaponAnimator_Recoil`）。详见 `Docs/Tech/WeaponAnimator技术方案.md` §4.6。
+> **状态：已实现**（读表与采样在 `UWeaponAnimatorBase`，首个接入者是 `UWeaponFireAnimator_Kick`）。详见 `Docs/Tech/WeaponAnimator技术方案.md` §4.6。
 
 ## 目标
 
 把“随时间推进的一段位移 / 旋转”从**手写数字**变成**可调形状**：每个自由度一条归一化曲线，曲线只描述**形状**，**幅度仍然走手动配置的原始值**。
 
-适用对象是“事件触发 + 固定时长 + 归一化进度”的效果（Recoil kick 是第一个）。
+适用对象是“事件触发 + 固定时长 + 归一化进度”的效果（Kick 是第一个）。
 
 ## 数据形态
 
 - 资产类型：**`UCurveTable`**。UE 5.8 里它**不是 `UDataTable` 的子类**，而是独立 UObject（内部 `TMap<FName, FRealCurve*>` + 模式枚举），工厂默认创建富曲线，编辑器有 Curve Table 窗口可逐行画曲线。
-- **一张表 = 一个效果**：表内行名固定，不做 `Recoil_Rifle.X` 这种命名空间。
+- **一张表 = 一个效果**：表内行名固定，不做 `Kick_Rifle.X` 这种命名空间。
 - 行 = 一条曲线：横轴是**时间**（归一化 [0, 1] 或真实秒数，见下），纵轴是**归一化形状系数**。富曲线和简单曲线都支持（`FindCurve` 返回 `FRealCurve*`）。
 
 ### 固定行名（定死，不可配置）
@@ -366,7 +371,7 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 
 - 系数通常是 0~1 的形状（0 → 1 → 0），但**不强制范围**：允许 >1 做超调，<0 做反向。
 - **与旧实现等价**：旧 Recoil 是 `Lerp(0, Target, alpha)`（一条曲线驱动 6 个轴），把旧曲线原样复制进 6 行就逐轴等价 → 迁移零手感变化。
-- **时间域两种都支持**：读表函数的 `bIsNormalized` 决定传入的 `Time` 是**归一化进度 [0,1]**（true，会被 clamp）还是**真实秒数**（false，直接用）。曲线表按秒创作时用 false，按归一化创作时用 true。Recoil 用的是归一化进度（同一条曲线能跨不同 `RecoilAnimTime` 复用）。
+- **时间域两种都支持**：读表函数的 `bIsNormalized` 决定传入的 `Time` 是**归一化进度 [0,1]**（true，会被 clamp）还是**真实秒数**（false，直接用）。曲线表按秒创作时用 false，按归一化创作时用 true。Kick 用的是归一化进度（同一条曲线能跨不同 `KickAnimTime` 复用）。
 
 ## 职责划分：读表函数在 Animator 基类
 
@@ -380,7 +385,7 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 
 | 情况 | 行为 |
 | --- | --- |
-| 没配曲线表 | 函数原样返回原始值（中性形状）；Recoil 另外会跳过 kick 并 Warning 一次 |
+| 没配曲线表 | 函数原样返回原始值（中性形状）；Kick 另外会跳过 kick 并 Warning 一次 |
 | 表里缺某一行（含行名拼错） | 该轴保留原始值（相当于系数 1.0），并**按曲线表**各 Warning 一次；告警里会列出这张表实际有的行名，便于发现拼写错误 |
 | 曲线超出键范围 | `FRichCurve` 的行为：区间外按端点值常值外推 |
 | 曲线表资产被改 | 运行期直接生效（每次采样都重新查表求值，没有缓存需要失效） |
@@ -389,16 +394,16 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 
 | 效果 | 是否接曲线 | 原因 |
 | --- | --- | --- |
-| Recoil（kick） | ✅ 首个接入 | 事件触发 + 固定时长 + 归一化进度 |
-| Recoil（渐进偏移） | ❌ | 时间基是“随连发累积”，不是单次归一化进度 |
+| Kick | ✅ 首个接入 | 事件触发 + 固定时长 + 归一化进度 |
+| Gradual（渐进偏移） | ❌ | 时间基是“随连发累积”，不是单次归一化进度；它已经是独立 animator（`UWeaponFireAnimator_Gradual`） |
 | Bob | ❌ | 相位连续（正弦 + 噪声），不是时间进度曲线 |
 | Sway / MovementOffset | ❌ | 输入驱动（朝向变化 / 移动输入），不是时间曲线 |
 | Jump / Tilt | 待定 | 状态机 + 插值率；后续可用“归一化进度曲线”替换线性 Lerp 的手感 |
 
 ## 迁移
 
-- 旧 `RecoilCurve`（`UCurveFloat`，一条曲线驱动 6 轴）已被 `RecoilCurveTable` 取代：把旧曲线复制进新表的 6 行即等价（每行都是同一条曲线）。
-- `FWeaponRecoilStruct::RecoilRotationOffset` **仍然是 `FVector`**（旧组件 `CPP_WeaponAnimComponent_OLD` 共用这个 profile，改类型会牵连死代码）。它在 Recoil animator 里**显式拆包**成旋转：`X → Pitch`、`Y → Yaw`、`Z → Roll`，再逐轴乘上曲线系数。
+- 旧 `RecoilCurve`（`UCurveFloat`，一条曲线驱动 6 轴）已被 `KickCurveTable` 取代：把旧曲线复制进新表的 6 行即等价（每行都是同一条曲线）。
+- 旧 profile 的 `RecoilRotationOffset` / `RecoilRotationOffsetJitter` 是 `FVector`（`X = Pitch`、`Y = Yaw`、`Z = Roll` 的历史打包）。新的 `FWeaponFireKickStruct` **直接用 `FRotator`**（`KickRotationOffset` / `KickRotationOffsetJitter`），Kick animator 不再需要拆包；旧 `FWeaponRecoilStruct` 保持 `FVector` 不变（旧组件专用）。
 - 目前 `Content/` 里还没有 `UWeaponAnimDefinition` 资产 → **没有存量数据需要迁移**。
 
 ---

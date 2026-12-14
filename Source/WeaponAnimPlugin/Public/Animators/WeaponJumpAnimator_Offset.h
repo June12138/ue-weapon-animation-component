@@ -5,7 +5,7 @@
 #include "CoreMinimal.h"
 #include "WeaponAnimatorBase.h"
 #include "Animators/WeaponAnimatorInterfaces.h"
-#include "WeaponAnimator_Jump.generated.h"
+#include "WeaponJumpAnimator_Offset.generated.h"
 
 /** Jump animation phase (legacy EJumpState) */
 UENUM(BlueprintType)
@@ -19,11 +19,11 @@ enum class EWeaponJumpState : uint8
 
 /** Jump animator params */
 USTRUCT(BlueprintType)
-struct WEAPONANIMPLUGIN_API FWeaponJumpParams : public FWeaponAnimatorParamsBase
+struct WEAPONANIMPLUGIN_API FWeaponJumpOffsetParams : public FWeaponAnimatorParamsBase
 {
 	GENERATED_BODY()
 
-	FWeaponJumpParams();
+	FWeaponJumpOffsetParams();
 
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Jump")
 	float JumpOffset = 8.f;
@@ -53,7 +53,7 @@ struct WEAPONANIMPLUGIN_API FWeaponJumpParams : public FWeaponAnimatorParamsBase
  * Event driven through IWeaponJumpAnimator (OnJumpStart / OnJumpMidAir / OnJumpEnd).
  */
 UCLASS()
-class WEAPONANIMPLUGIN_API UWeaponAnimator_Jump : public UWeaponAnimatorBase, public IWeaponJumpAnimator
+class WEAPONANIMPLUGIN_API UWeaponJumpAnimator_Offset : public UWeaponAnimatorBase, public IWeaponJumpAnimator
 {
 	GENERATED_BODY()
 public:
@@ -73,7 +73,7 @@ protected:
 	void UpdateJumpState();
 
 	UPROPERTY()
-	FWeaponJumpParams Params;
+	FWeaponJumpOffsetParams Params;
 
 	EWeaponJumpState JumpState = EWeaponJumpState::Default;
 	float CurrentJumpOffset = 0.f;

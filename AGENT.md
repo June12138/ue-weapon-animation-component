@@ -13,7 +13,7 @@ Unreal Engine 5.8 plugin (`LazarusProtocol` project). Module: `Source/WeaponAnim
 3. Tabs for indentation, Allman braces, keep the `// Fill out your copyright notice ...` banner on new files.
 4. Unreal prefixes (`U`/`A`/`F`/`E`) and PascalCase. `UWeaponAnimator_FixedDelta` is an intentional existing name — ask before renaming.
 5. **Every `USTRUCT` / `UCLASS` in a `Public/` header needs `WEAPONANIMPLUGIN_API`.** Without it, another module that references `StaticStruct()` (a UPROPERTY of that type, a BP variable, `TInstancedStruct::Make<T>`) fails to link. `CoreUObject` / `Engine` are public dependencies in `Build.cs` for the same reason.
-6. **Default values have exactly one owner.** Profile structs (`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponRecoilStruct`) carry their defaults in their member initializers; a params constructor only overrides what genuinely differs per profile. Never set the same field in both places.
+6. **Default values have exactly one owner.** Profile structs (`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct`) carry their defaults in their member initializers; a params constructor only overrides what genuinely differs per profile. Never set the same field in both places. (`FWeaponRecoilStruct` is legacy-only and now lives in `CPP_WeaponAnimComponent_OLD.h`.)
 7. Update `Docs/Design/WeaponAnimator.md` **and** `Docs/Tech/WeaponAnimator技术方案.md` in the same change whenever an architectural invariant below moves. Docs are Chinese, code is English.
 
 ---
@@ -43,17 +43,20 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
 
 ## Animator inventory
 
-One file pair per effect under `Public/Animators` + `Private/Animators`, named `WeaponAnimator_<Effect>`:
+**Subclass naming rule:** `UWeapon<Family>Animator_<Subdivision>` — the class name states the function family, then an underscore, then the subdivision (e.g. `UWeaponFireAnimator_Kick`, `UWeaponFireAnimator_Gradual`). The family matches the capability interface the animator implements (`IWeaponFireAnimator` → `Fire`, `IWeaponJumpAnimator` → `Jump`, `IWeaponTiltAnimator` → `Tilt`). It applies to **animators that implement a capability interface or that subdivide a family**; plain per-frame animators without an interface (`Bob`, `Sway`, `MovementOffset`, `FixedDelta`) keep the flat `UWeaponAnimator_<Effect>` name. The subdivision suffix is mandatory even for a single-member family, because the bare family name is already taken by the `UINTERFACE` class (`UWeaponFireAnimator` / `UWeaponJumpAnimator` / `UWeaponTiltAnimator` in `WeaponAnimatorInterfaces.h`). One file pair per animator under `Public/Animators` + `Private/Animators`, named after the class without the `U` prefix (`WeaponFireAnimator_Kick.h` / `.cpp`).
+
+**Config struct naming rule (same scope, same family + subdivision):** `FWeapon<Family><Subdivision>Params` and, when the profile lives in its own aggregate struct, `FWeapon<Family><Subdivision>Struct` — i.e. the class name with `U...Animator_` collapsed to `FWeapon...`: `UWeaponFireAnimator_Kick` → `FWeaponFireKickParams` / `FWeaponFireKickStruct`, `UWeaponJumpAnimator_Offset` → `FWeaponJumpOffsetParams`, `UWeaponTiltAnimator_Roll` → `FWeaponTiltRollParams`. Structs of the flat animators keep their existing names (`FWeaponBobParams` / `FWeaponBobStruct`, ...).
 
 | Animator | Driven by |
 | --- | --- |
-| `FixedDelta` | static transform; first in the array = base |
-| `Recoil` | `OnFire` event + `RecoilCurveTable` (kick: one normalized curve per degree of freedom, rows `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`); the progressive part builds for `RecoilAnimTime` after every shot, curve or not |
+| `FireAnimator_Kick` | `OnFire` event + `KickCurveTable` (one normalized curve per degree of freedom, rows `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`); single-shot kick only, no curve table means no kick |
+| `FireAnimator_Gradual` | `OnFire` event; drifts towards `GradualOffset` / `GradualRotationOffset` for `AccumulateTime` after every shot (reset per shot, so sustained fire keeps it building), then recovers |
+| `JumpAnimator_Offset` | `OnJumpStart` / `OnJumpMidAir` / `OnJumpEnd`; four-state machine driving a vertical offset |
+| `TiltAnimator_Roll` | `OnTiltChanged` / `SetTilt`; lateral offset + roll |
 | `Bob` | every frame: `Spec.DeltaTime` + `Spec.InputVector`; `IdleProfile`/`MoveProfile` blended with the smoothed input magnitude as alpha |
+| `FixedDelta` | static transform; first in the array = base |
 | `Sway` | `Spec.ControlRotationDelta` |
 | `MovementOffset` | `Spec.InputVector` |
-| `Jump` | `OnJumpStart` / `OnJumpMidAir` / `OnJumpEnd` |
-| `Tilt` | `OnTiltChanged` / `SetTilt` |
 
 Config structs live in the header of the animator that uses them (no separate `*Struct.h` / `*Struct.cpp` pairs, no extra translation units). Only add a struct file when it is genuinely shared by several animators.
 

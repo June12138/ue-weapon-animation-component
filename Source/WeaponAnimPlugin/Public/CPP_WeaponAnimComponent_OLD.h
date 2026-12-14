@@ -6,10 +6,56 @@
 #include "Components/ActorComponent.h"
 #include "GameFramework/Actor.h"
 #include "Camera/CameraComponent.h"
+#include "Camera/CameraShakeBase.h"
 #include "Animators/WeaponAnimator_Bob.h"
 #include "Animators/WeaponAnimator_Sway.h"
-#include "Animators/WeaponAnimator_Recoil.h"
 #include "CPP_WeaponAnimComponent_OLD.generated.h"
+
+/**
+ * Legacy recoil profile, only used by UCPP_WeaponAnimComponent_OLD.
+ *
+ * The new system splits this into FWeaponFireKickStruct (single shot) and FWeaponFireGradualStruct
+ * (sustained fire); this struct stays here, unchanged, until the legacy component is deleted.
+ */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponRecoilStruct
+{
+	GENERATED_BODY()
+
+	/** Final recoil offset */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil")
+	FVector RecoilOffset = FVector(-1.f, 0.f, 0.f);
+
+	/** Random recoil offset */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil")
+	FVector RecoilOffsetJitter = FVector(1.f, 1.f, 0.5f);
+
+	/** Final recoil rotation offset (pitch / yaw / roll) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil")
+	FVector RecoilRotationOffset = FVector(1.f, 0.f, 0.f);
+
+	/** Random recoil rotation offset */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil")
+	FVector RecoilRotationOffsetJitter = FVector(1.f, 2.f, 1.f);
+
+	/** Gradual (progressive) recoil offset */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil")
+	FVector RecoilGradualOffset = FVector(-3.f, 0.f, 3.f);
+
+	/** Gradual recoil rotation offset */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil")
+	FRotator RecoilGradualRotationOffset = FRotator(6.f, 0.f, 0.f);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil")
+	float RecoilGradualOffsetInterpolationRate = 2.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil")
+	float RecoilGradualOffsetRecoverRate = 5.f;
+
+	/** Camera shake played on every shot by the legacy component */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil", meta = (AllowAbstract = "false"))
+	TSubclassOf<UCameraShakeBase> RecoilCameraShakeClass;
+};
 
 UCLASS(ClassGroup = (Custom), meta = (BlueprintSpawnableComponent), Blueprintable)
 class WEAPONANIMPLUGIN_API UCPP_WeaponAnimComponent_OLD : public UActorComponent
