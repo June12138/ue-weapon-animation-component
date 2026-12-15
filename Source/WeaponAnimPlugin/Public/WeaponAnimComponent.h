@@ -168,17 +168,15 @@ private:
 	FTransform TransitionFromTransform = FTransform::Identity;
 	void TransitPose(float DeltaTime);
 	/**
-	 * Blends two transforms around a pivot.
+	 * Blends two transforms.
 	 *
-	 * Pivot is a point in the space the transforms consume (weapon space, for example the point
-	 * the target pose carries onto its anchor). Both transforms are decomposed into "rotation
-	 * around Pivot" plus "where Pivot goes", and the two parts are blended separately, so a
-	 * point both poses hold fixed is held fixed during the transition as well. Blending the raw
-	 * transforms instead would slide that point along an arc while the transition runs.
+	 * Location is lerped and rotation slerped (no clip curve, alpha is passed in already).
+	 * Note: a pivot-aware variant (decompose around the weapon-space aim point and blend
+	 * "rotation around pivot" + "pivot image" separately) would keep the anchor exactly fixed
+	 * during a transition; it was measured (~0.01 cm of drift with the plain blend) and left out
+	 * on purpose. If the drift ever becomes visible, revisit Docs/Tech §4.1.
 	 */
-	static FTransform BlendTransforms(const FTransform& From, const FTransform& To, float Alpha, const FVector& Pivot);
-	/** The anchor of a pose, in the parent space; ZeroVector when the pose has none */
-	FVector GetPoseAnchor(int32 PoseIndex) const;
+	static FTransform BlendTransforms(const FTransform& From, const FTransform& To, float Alpha);
 	/**
 	 * Looks an anchor up in the table.
 	 *

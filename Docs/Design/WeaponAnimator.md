@@ -488,7 +488,7 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 | 链式顺序依赖 | 已定：数组靠前 = 更外层（父级）。靠前的 Animator 旋转会带动靠后的位移（二阶量）；大幅旋转放到基座上。**新增**：支点解析依赖外层链，评估顺序必须外→内 |
 | 位移随旋转转动 | 已改：位移在入空间生效（先平移再绕锚点旋转），因此会被本层及外层旋转带动；旧组件 Base 若同时带位移与旋转，数值不能直接照搬 |
 | 瞄具对齐（旧 ADSCorrection） | **已定：整块废除**。锚点（pivot）机制就是它的替代品 —— 不希望某个效果影响准星位置，就把准星位置配成该效果的 pivot，支点矫正会让该点保持不动。不需要 `ADSAlignAnimator`，也不需要 Blend 之后的 post-chain 钩子。**注意**：锚点只保证**旋转**不动准星；平移类偏移（ADS 摆位 / bob / kick offset）仍然会有意挪动准星，瞄准 Pose 要用更小的幅度 |
-| 过渡 Blend 与锚点 | **已改**：Blend 是 pivot-aware 的——支点 `P` 取**武器空间**里「target pose 映到锚点上的点」（`P = To⁻¹(A)`），按 `F(p) = R(p−P) + F(P)` 分解，`R` 走 Slerp、`F(P)` 走 Lerp。拿父空间锚点当支点会残留 ~0.01 漂移 |
+| 过渡 Blend 与锚点 | **已记录，暂不处理**：Blend 仍是对最终 Transform 直接 location-lerp + quat-slerp；两端都钉住锚点，但插值会残留 ~0.01 cm 准星漂移（实测 0.011 cm），可忽略。**pivot-aware blend 方案已评估可完全消除（残差 0.000000）但因误差可忽略而去掉**：支点取武器空间的 `P = To⁻¹(A)`，按 `F(p) = R(p−P) + F(P)` 分解，`R` 走 Slerp、`F(P)` 走 Lerp。日后若准星漂移肉眼可见，重启该方案（详见 Tech §4.1）。 |
 | `bAnchorFollowsWeapon` | **暂不实现**（备注）：旧语义开关——锚点跟随武器、不补偿外层位移，用于“绕握把转”这类必须跟着枪走的效果。等出现大位移 Pose 的实际需求再加；届时只影响 `EvaluatePose` 里支点的取法，helper 与 Blend 都不用动 |
 | 基座识别 | 已定：不加根字段/标记，数组第 0 个即基座；`BuildRuntimeAnimators` 只检查 Pose 非空 / 名字非空且不重复 |
 | 同一 Pose 每帧重复求值 | 已修：`EvaluateAllPoses()` 单次循环求值全部 Pose，每帧各一次（否则 Bob/Sway 会跑 2 倍速） |

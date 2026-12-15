@@ -354,33 +354,6 @@ bool UWeaponAnimComponent::TryGetAnchor(FName AnchorName, FVector& OutPosition) 
 	return true;
 }
 
-FVector UWeaponAnimComponent::GetPoseAnchor(int32 PoseIndex) const
-{
-	if (!Poses.IsValidIndex(PoseIndex))
-	{
-		return FVector::ZeroVector;
-	}
-
-	// The first animator with a usable anchor decides the pose's anchor: a pose normally uses
-	// the same anchor everywhere, and the first one is the deterministic choice.
-	for (const TInstancedStruct<FWeaponAnimatorParamsBase>& Params : Poses[PoseIndex].Animators)
-	{
-		const FWeaponAnimatorParamsBase* ParamsBase = Params.GetPtr<FWeaponAnimatorParamsBase>();
-		if (!ParamsBase)
-		{
-			continue;
-		}
-
-		FVector Anchor = FVector::ZeroVector;
-		if (TryGetAnchor(ParamsBase->AnchorName, Anchor))
-		{
-			return Anchor;
-		}
-	}
-
-	return FVector::ZeroVector;
-}
-
 void UWeaponAnimComponent::EvaluateAllPoses()
 {
 	// RuntimePoses and PoseOutputs are always sized together in BuildRuntimeAnimators; iterating
@@ -422,14 +395,8 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	}
 
 	// 3. Blend from the transform frozen when the transition started, so switching again
-	//    mid-transition continues from what is on screen instead of jumping back.
-	//    The blend is pivot-aware (see BlendTransforms): the point both poses carry onto the
-	//    anchor is held where it is while the transition runs, so the crosshair does not drift.
-	const FTransform TargetOutput = GetPoseOutput(TargetPoseIndex);
-	// The pivot is the weapon-space point that the target pose maps onto its anchor (a blend
-	// pivot lives in the space the transforms consume, not in the parent space).
-	const FVector BlendPivot = TargetOutput.InverseTransformPosition(GetPoseAnchor(TargetPoseIndex));
-	OutputTransform = BlendTransforms(TransitionFromTransform, TargetOutput, PoseTransitionAlpha, BlendPivot);
+	//    mid-transition continues from what is on screen instead of jumping back
+	OutputTransform = BlendTransforms(TransitionFromTransform, GetPoseOutput(TargetPoseIndex), PoseTransitionAlpha);
 
 #if WEAPONANIM_DEBUG
 	// 4. Debug drawing; does nothing while no debugger is attached
@@ -451,7 +418,7 @@ void UWeaponAnimComponent::TransitPose(float DeltaTime)
 	}
 }
 
-FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const FTransform& To, float Alpha, const FVector& Pivot)
+FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const FTransform& To, float Alpha)
 {
 	if (Alpha <= KINDA_SMALL_NUMBER)
 	{
@@ -462,19 +429,11 @@ FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const F
 		return To;
 	}
 
-	// Both poses carry Pivot (a weapon-space point) onto the same parent-space anchor, so the
-	// blend has to keep that image where it is. Decompose each transform into "rotation around
-	// Pivot" plus "where Pivot goes", blend the two parts separately and compose them again:
-	//
-	//   F(p) = R(p - Pivot) + F(Pivot)          ->  R blends with Slerp, F(Pivot) with Lerp
-	//
-	// Blending the raw locations instead would slide the image of Pivot along an arc, so the
-	// crosshair would drift during a transition even though each pose holds it fixed.
-	const FQuat Rotation = FQuat::Slerp(From.GetRotation(), To.GetRotation(), Alpha);
-	const FVector PivotImage = FMath::Lerp(From.TransformPosition(Pivot), To.TransformPosition(Pivot), Alpha);
-	const FVector Location = PivotImage - Rotation.RotateVector(Pivot);
-
-	return FTransform(Rotation, Location, FVector::OneVector);
+	FTransform Result;
+	Result.SetLocation(FMath::Lerp(From.GetLocation(), To.GetLocation(), Alpha));
+	Result.SetRotation(FQuat::Slerp(From.GetRotation(), To.GetRotation(), Alpha));
+	Result.SetScale3D(FVector::OneVector);
+	return Result;
 }
 
 void UWeaponAnimComponent::LoadAnimDefinition()
