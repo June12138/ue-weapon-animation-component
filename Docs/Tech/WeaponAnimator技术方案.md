@@ -75,6 +75,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 ### 3.1 UWeaponAnimComponent
 
 - 父类：`UActorComponent`
+- 类标记：`UCLASS(ClassGroup=(Custom), Blueprintable, meta=(BlueprintSpawnableComponent))`。`UActorComponent` 自身只标了 `BlueprintType`，所以这里**必须显式加 `Blueprintable`**，否则蓝图无法派生（之前的 `BP_WeaponAnimComponent` 只能继续继承旧组件）
 - 职责：驱动求值、管理 Pose 切换与 Blend、对外输出 Transform。
 
 | 成员 | 类型 | 说明 |
@@ -92,6 +93,8 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | bIsTransitioning | `bool` | 是否正在过渡 |
 | EvalSpec | `FWeaponAnimEvalSpec` | 每帧组装 |
 | Anchors | `UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FVector>` | **生效**锚点表（根/武器局部空间）；有 `AnimDefinition` 时由 `AnimDefinition->Anchors` 整体覆盖，否则用内联值 |
+| DebuggerOriginComponent | `TWeakObjectPtr<USceneComponent>` | 调试绘制的目标坐标系组件（弱引用，目标销毁即停止绘制）；未挂调试器时为空 |
+| DebuggerSocketName | `FName` | 调试绘制的 socket 名；目标组件上存在该 socket 时用 socket 坐标系 |
 
 > **没有 `BlendCurve` / `BlendTime`**：过渡时长是 `SetTargetPose(PoseName, TransitionTime)` 的参数，alpha 线性推进。
 
@@ -105,17 +108,19 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | `SetTargetPose(PoseName, TransitionTime)` | 切换目标 Pose，冻结当前输出作为 Blend 源 |
 | `Fire()` / `JumpStart()` / `JumpMidAir()` / `JumpEnd()` / `SetTilt(Dir)` | 事件广播，遍历接口缓存 |
 | `GetAnchorPosition()` / `SetAnchorPosition()` | 锚点表读写 |
+| `AttachDebugger(OriginComponent, SocketName)` / `DetachDebugger()` | 调试绘制：持续把所有锚点画在目标坐标系里（详见下节） |
 
 #### 求值流程
 
 ```
 Tick:
   1. 更新 DeltaTime
-  2. CollectInput(DeltaTime)                  // aim 朝向 + 差值（归一化到 60 Hz）、CMC 输入向量（world → aim）
+  2. CollectInput(DeltaTime)                  // aim 朝向 + 角速度差值（除以 DeltaTime）、CMC 输入向量（world → aim）
   3. EvaluateAllPoses()                       // 每个 Pose 各求值一次，链式相乘，结果缓存进 PoseOutputs
   4. TransitPose(DeltaTime)                   // 推进 PoseTransitionAlpha；到 1 时 ActivePoseIndex = TargetPoseIndex
   5. Final = Blend(TransitionFromTransform, PoseOutputs[TargetPoseIndex], PoseTransitionAlpha)
   6. 输出 OutputTransform（供外部 / 子类读取）
+  7. DrawDebugger()                            // 挂了调试器才画，否则直接返回
 ```
 
 **全量求值是必须的，不是优化项**：只求值参与 Blend 的 Pose 会让其余 Pose 的状态冻结，而事件仍然广播给全部 Pose —— 休眠 Pose 的 Kick 收到 `OnFire()` 后 `bIsPlayingKick = true` 但 `CurrentKickTime` 永远停在 0，切到该 Pose 的那一帧会凭空播一次 kick。全量求值一次解决「状态冻结」「切 Pose 跳变」「事件与积分不同步」三个问题，代价只有 N(Pose) × M(Animator) 次 `Evaluate`。
@@ -138,6 +143,38 @@ Tick:
 - **加载期校验**：`BuildRuntimeAnimators` 收集所有 params 引用的锚点名，未命中 `Anchors` 的去重后统一 Warning（运行期零开销）。拼错锚点名是最常见的配置错误，静默退化到「绕原点」很难查。
 - 坐标语义：锚点是**旋转中心**。矫正公式是 `L' = L + (A − Q·A)`：`L` 是根空间**平移量**（不被自身旋转带动），不要把 `L` 当点位写轨道式、也不要写反符号（`L + (Q·A − A)`）。
 - 性能：每帧 N(Pose) × M(Animator) 次查表；加载后应缓存到 Animator（`CachedAnchorPosition`），并在锚点被 `SetAnchorPosition` 修改时失效。
+
+#### 调试绘制（AttachDebugger）
+
+`AttachDebugger` 只存状态，绘制在 `TickComponent` 末尾的 `DrawDebugger()` 里每帧重做一次。
+
+| 项 | 实现 |
+| --- | --- |
+| 目标坐标系 | `USceneComponent::DoesSocketExist(SocketName)` 为真 → `GetSocketTransform(SocketName)`（世界空间），否则 `GetComponentTransform()`。两个都是 `USceneComponent` 的**虚函数**，所以骨骼网格 socket 不需要 `Cast<USkeletalMeshComponent>` |
+| 绘制 | `DrawDebugCoordinateSystem`（目标坐标系原点）+ 每个锚点一个 `DrawDebugSphere` + 一条 `DrawDebugString` 名字；锚点世界坐标 = `OriginTransform.TransformPosition(Anchor)` |
+| 生命期 | 全部单帧：线条 `bPersistentLines = false` / `LifeTime = -1`（走 World line batcher，每帧刷新），文字 `Duration = 0`（`AHUD` 保证至少画一帧后清掉）。**注意** `Duration = -1` 会让 `AHUD` 的 `TimeRemaining` 永不递减、条目永久堆积，所以不能用默认值 |
+| 引用 | `TWeakObjectPtr<USceneComponent>`：目标组件销毁 → `Get()` 为空 → 直接返回，不会悬空。**只读**，不驱动、不修改任何场景组件 |
+| 空参数 | `AttachDebugger(nullptr, ...)` 只 Warning 并返回，**不**改变已有状态；停止绘制用 `DetachDebugger()` |
+| 编译期 | 实现与状态全部包在 `WEAPONANIM_DEBUG`（= `WITH_EDITOR`）里；编辑器以外的构建中两个入口是**空函数**、无状态、不画任何东西 |
+| socket 缺失 | 回退到组件坐标系是**有意行为**（静态网格没有 socket），只在挂载时打一条 Verbose，不做 Warning |
+
+> 绘制发生在组件 Tick 里，编辑器里看不到（组件 `bTickInEditor` 仍为 false），只能进 PIE / 游戏验证。
+> 这是调试可视化，**不是副作用通道**：组件仍然只输出一个 Transform，也不持有场景组件。
+
+#### 调试功能的编译开关（WEAPONANIM_DEBUG）
+
+**插件内所有调试功能一律走 `WEAPONANIM_DEBUG`**，定义在 `Public/WeaponAnimDebug.h`：
+
+```cpp
+#define WEAPONANIM_DEBUG WITH_EDITOR
+```
+
+| 规则 | 原因 / 做法 |
+| --- | --- |
+| 实现与非反射状态用 `#if WEAPONANIM_DEBUG` 包住 | 调试代码只存在于编辑器构建；`WITH_EDITOR` 在所有游戏目标（含 Development）下为 0，所以不会进任何包体 |
+| 反射声明（UFUNCTION / UPROPERTY）**留在宏外** | UHT 的 `DispatchKeyword` 只接受 `WITH_EDITOR` / `WITH_EDITORONLY_DATA` / `WITH_TESTS` 等内置条件，自定义宏会被报 “must not be inside preprocessor blocks”；另外 BlueprintCallable 入口在打包构建里消失会让调用它的蓝图在运行时找不到函数。所以入口保留声明、**函数体为空** |
+| 入口约定 | 调试入口统一放 `WeaponAnim|Debug` 分类；头文件注释里写明“编辑器外为空操作” |
+| 不直接用 `ENABLE_DRAW_DEBUG` | 它 = `UE_ENABLE_DEBUG_DRAWING` = `!(UE_BUILD_SHIPPING \|\| UE_BUILD_TEST) \|\| WITH_EDITOR`，在 **Development 游戏包**里仍为 1，不满足“只在编辑器跑” |
 
 #### Pose 选择
 
@@ -428,7 +465,7 @@ class UWeaponFireAnimator_Kick : public UWeaponAnimatorBase, public IWeaponFireA
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | DeltaTime | `float` | 帧间隔 |
-| ControlRotationDelta | `FRotator` | Aim 朝向的每帧变化量，**已归一化到 60 Hz 参考帧**（度 / (1/60 s)） |
+| ControlRotationDelta | `FRotator` | Aim 朝向的变化量，**角速度**（度/秒）= 每帧朝向差 / `DeltaTime` |
 | InputVector | `FVector` | 移动意图，**aim 空间**：X = 前、Y = 右、Z = 上，幅度 ≤ 1 |
 | AnimComponent | `TObjectPtr<UWeaponAnimComponent>` | 求值所属组件，仅用于解析锚点（后续改为加载期缓存） |
 
@@ -439,7 +476,16 @@ class UWeaponFireAnimator_Kick : public UWeaponAnimatorBase, public IWeaponFireA
 
 #### `ControlRotationDelta` 的帧率归一化
 
-原始的每帧朝向差会随帧率升高而变小：同样的甩枪速度，144 Hz 下每帧差只有 30 Hz 的 1/5，Sway 幅度会差好几倍。`CollectInput` 里乘 `60 * DeltaTime` 把它折算回 60 Hz 的等价量（`ReferenceFrameRate` 常量），这样既有的 `SwayYawMultiplier` / `SwayYawMax` 调参**不用改**就能在任意帧率下保持一致。**animator 里不要再除一次 `DeltaTime`**。
+原始的每帧朝向差会随帧率升高而变小：同样的甩枪速度，144 Hz 下每帧差只有 30 Hz 的 1/5，Sway 幅度会差好几倍。`CollectInput` 里**除以 `DeltaTime`** 把它换成角速度（度/秒）：
+
+```cpp
+const float SafeDeltaTime = FMath::Max(DeltaTime, KINDA_SMALL_NUMBER);
+EvalSpec.ControlRotationDelta = EvalSpec.ControlRotationDelta * (1.f / SafeDeltaTime);
+```
+
+没有参考帧率常量（旧实现是乘 `60 * DeltaTime`，方向还是反的 —— 那会让结果随帧率平方变化）。**animator 里不要再除一次 `DeltaTime`**。
+
+代价是输入单位变了：`SwayYawMultiplier` / `SwayPitchMultiplier` 的含义从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`（旧组件就是拿 60 Hz 下的每帧度数调出来的，手感等价）；`SwayYawMax` / `SwayPitchMax` 是输出角度上限，不变。`FMath::Max(DeltaTime, KINDA_SMALL_NUMBER)` 只防除零；单帧朝向突变（传送 / 瞬转）时角速度会很大，由 Sway 自己的 `SwayYawMax` clamp 兜住。
 
 #### `InputVector` 的坐标系
 
@@ -530,7 +576,7 @@ void UWeaponAnimComponent::Fire()
 
 ### 4.4 输入获取
 
-- **Aim 朝向**：来自 `APawn::GetBaseAimRotation()`（有 Controller 时等于 `Controller->GetControlRotation()`，否则是 Actor 朝向）。旧实现 `Cast<APlayerController>` 失败就完全没有 Sway，现在 AI / 模拟端也能拿到值。组件计算每帧差值并**归一化到 60 Hz 参考帧**。
+- **Aim 朝向**：来自 `APawn::GetBaseAimRotation()`（有 Controller 时等于 `Controller->GetControlRotation()`，否则是 Actor 朝向）。旧实现 `Cast<APlayerController>` 失败就完全没有 Sway，现在 AI / 模拟端也能拿到值。组件计算每帧差值并**除以 `DeltaTime` 换成角速度**。
 - **`InputVector`**：来自 CharacterMovementComponent 的 `GetLastInputVector()`，**世界空间**，组件用 aim yaw 转成 aim 空间（见 3.6）。
 - 没有 `Velocity` 输入：已移除，需要的 Animator 从 `InputVector` 自己派生。
 - CMC **没有**在组件内缓存，每帧 `Cast<ACharacter>` + `GetCharacterMovement()`；null 检查齐全，非 Character / 无 Controller 时对应字段清零（不会残留上一帧的值）。
@@ -784,7 +830,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：旋转配置从 `FVector` 打包换成 `FRotator`（`KickRotationOffset` / `KickRotationOffsetJitter`），不再拆包；恢复速率独立成 `KickRecoverRate` |
 | `UWeaponFireAnimator_Gradual` | `UpdateRecoil`（渐进部分） | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
 | `UWeaponAnimator_Bob` | `UpdateBob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
-| `UWeaponAnimator_Sway` | `UpdateSway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp。**已修**：输入已归一化到 60 Hz 参考帧，幅度不再随帧率变化 |
+| `UWeaponAnimator_Sway` | `UpdateSway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp。**已修**：输入是角速度（度/秒），幅度不再随帧率变化 |
 | `UWeaponAnimator_MovementOffset` | `UpdateMovementOffset` | `Spec.InputVector` | 是否在开镜时淡出由 Pose 决定（换配置或去掉该 Animator），不再内建 ADS 判断。**已修**：组件把世界空间输入转成 aim 空间 |
 | `UWeaponJumpAnimator_Offset` | `UpdateJump` / `UpdateJumpState` | `IWeaponJumpAnimator`（Start/MidAir/End） | 四态状态机 + 上/下不同插值速率（内部状态，不是配置切换） |
 | `UWeaponTiltAnimator_Roll` | `UpdateTilt` / `SetTilt` | `IWeaponTiltAnimator::OnTiltChanged` | 方向由 gameplay 直接推入，Animator 内不再保留 toggle 逻辑；只输出武器变换（相机侧的事留给相机侧） |
@@ -807,7 +853,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | 非 Active/Target 的 Pose 不求值 | **已修**：`EvaluateAllPoses()` 全量常驻求值，不再有冻结状态 |
 | 过渡被打断时跳变 | **已修**：Blend 源改为冻结快照 |
 | 输入是世界空间 | **已修**：组件转成 aim 空间 |
-| Sway 幅度随帧率变化 | **已修**：`ControlRotationDelta` 归一化到 60 Hz 参考帧 |
+| Sway 幅度随帧率变化 | **已修**：`ControlRotationDelta` 换成角速度（度/秒）；`SwayYawMultiplier` / `SwayPitchMultiplier` 默认值同步改为 `5 / 60` |
 | Bob 相位噪声 | **已修**：相位改为 `DeltaTime` 积分 |
 | Kick 无恢复 / 渐进偏移被曲线 gate | **已修**：见上表；且已拆成 Kick / Gradual 两个 animator |
 | 换枪时丢 Pose 与状态 | **已修**：`LoadAnimDefinition` 按名字保留当前 Pose；需要保留对象只清状态时用 `ResetAnimatorStates()` |
@@ -840,7 +886,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 
 ### 里程碑 2：迁移三个 Animator 验证接口 —— 已完成
 
-- [x] SwayAnimator（验证 ControlRotationDelta；输入已归一化到 60 Hz 参考帧）
+- [x] SwayAnimator（验证 ControlRotationDelta；输入是角速度，度/秒）
 - [x] BobAnimator（验证共享时间 → 改为 `DeltaTime` 积分相位）
 - [x] KickAnimator + GradualAnimator（验证全局事件广播；原 RecoilAnimator 拆成两个）
 
@@ -878,7 +924,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | 同一 Pose 每帧重复求值 | 已修 | `EvaluateAllPoses()` 单次循环求值全部 Pose，每帧各一次 |
 | 休眠 Pose 状态冻结 | 已修 | 全量常驻求值后不再有休眠 Pose；事件广播与状态积分始终同步 |
 | 过渡打断时的跳变 | 已修 | Blend 源改为 `SetTargetPose` 冻结的输出快照，中途再切换从屏幕当前画面继续 |
-| 输入坐标系 | 已修 | `InputVector` 转 aim 空间；`ControlRotationDelta` 归一化到 60 Hz 参考帧 |
+| 输入坐标系 | 已修 | `InputVector` 转 aim 空间；`ControlRotationDelta` 除以 `DeltaTime` 换成角速度 |
 | Bob 相位噪声 | 已修 | 相位改为 `DeltaTime` 积分，不再用 `Time × Frequency` |
 | Kick 无恢复 | 已修 | kick 结束后显式恢复曲线残留值（`KickRecoverRate`） |
 | 渐进偏移被曲线 gate | 已修 | 改为「每发后累积 `AccumulateTime`」，与 kick 曲线解耦 |

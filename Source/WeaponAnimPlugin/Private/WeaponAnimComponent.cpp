@@ -8,17 +8,25 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
 #include "StructUtils/InstancedStruct.h"
+#include "WeaponAnimDebug.h"
+
+#if WEAPONANIM_DEBUG
+#include "Components/SceneComponent.h"
+#include "DrawDebugHelpers.h"
+#endif
 
 DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimComponent, Log, All);
 
 namespace
 {
-	/**
-	 * Frame rate the per-frame aim rotation delta is normalized to. The effect tuning (sway
-	 * multipliers and clamps) was authored against raw per-frame deltas at 60 Hz; rescaling to
-	 * this reference keeps that tuning valid at any real frame rate.
-	 */
-	constexpr float ReferenceFrameRate = 60.f;
+#if WEAPONANIM_DEBUG
+	/** Length of the axes drawn at the debug frame origin */
+	constexpr float DebugAxisLength = 10.f;
+	/** Radius of the sphere drawn at every anchor while the debugger is attached */
+	constexpr float DebugAnchorRadius = 1.f;
+	constexpr int32 DebugAnchorSegments = 3;
+	constexpr float DebugAnchorThickness = 0.05f;
+#endif
 
 	/** Visits every runtime animator of every pose (null entries skipped) */
 	template <typename FuncType>
@@ -257,9 +265,10 @@ void UWeaponAnimComponent::CollectInput(float DeltaTime)
 		}
 	}
 
-	// A raw per-frame delta shrinks as the frame rate rises, so rescale it to the reference frame
-	// rate the effect tuning was authored at
-	EvalSpec.ControlRotationDelta *= ReferenceFrameRate * FMath::Max(DeltaTime, KINDA_SMALL_NUMBER);
+	// A raw per-frame delta shrinks as the frame rate rises, so turn it into an angular velocity
+	// (degrees per second); animators consume it as-is and must not divide by DeltaTime again
+	const float SafeDeltaTime = FMath::Max(DeltaTime, KINDA_SMALL_NUMBER);
+	EvalSpec.ControlRotationDelta = EvalSpec.ControlRotationDelta * (1.f / SafeDeltaTime);
 }
 
 int32 UWeaponAnimComponent::FindPoseIndex(FName PoseName) const
@@ -338,6 +347,11 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	// 3. Blend from the transform frozen when the transition started, so switching again
 	//    mid-transition continues from what is on screen instead of jumping back
 	OutputTransform = BlendTransforms(TransitionFromTransform, GetPoseOutput(TargetPoseIndex), PoseTransitionAlpha);
+
+#if WEAPONANIM_DEBUG
+	// 4. Debug drawing; does nothing while no debugger is attached
+	DrawDebugger();
+#endif
 }
 
 void UWeaponAnimComponent::TransitPose(float DeltaTime)
@@ -525,3 +539,75 @@ void UWeaponAnimComponent::SetAnchorPosition(FName AnchorName, FVector Position)
 {
 	Anchors.Add(AnchorName, Position);
 }
+
+void UWeaponAnimComponent::AttachDebugger(USceneComponent* OriginComponent, FName SocketName)
+{
+#if WEAPONANIM_DEBUG
+	if (OriginComponent == nullptr)
+	{
+		UE_LOG(LogWeaponAnimComponent, Warning,
+			TEXT("%s: AttachDebugger was called without an origin component; no debugger is attached"),
+			*GetName());
+		return;
+	}
+
+	DebuggerOriginComponent = OriginComponent;
+	DebuggerSocketName = SocketName;
+
+	// Falling back to the component transform is the intended behaviour for components without
+	// sockets, so this is only a hint for finding a misspelled socket name
+	if (!SocketName.IsNone() && !OriginComponent->DoesSocketExist(SocketName))
+	{
+		UE_LOG(LogWeaponAnimComponent, Verbose,
+			TEXT("%s: '%s' has no socket '%s'; the debugger draws in the component's own space"),
+			*GetName(), *OriginComponent->GetName(), *SocketName.ToString());
+	}
+#endif
+}
+
+void UWeaponAnimComponent::DetachDebugger()
+{
+#if WEAPONANIM_DEBUG
+	DebuggerOriginComponent.Reset();
+	DebuggerSocketName = NAME_None;
+#endif
+}
+
+#if WEAPONANIM_DEBUG
+void UWeaponAnimComponent::DrawDebugger()
+{
+	const USceneComponent* OriginComponent = DebuggerOriginComponent.Get();
+	if (OriginComponent == nullptr)
+	{
+		return;
+	}
+
+	const UWorld* World = GetWorld();
+	if (World == nullptr)
+	{
+		return;
+	}
+
+	// DoesSocketExist is virtual on USceneComponent, so a skeletal mesh socket needs no cast: the
+	// socket frame wins when it exists, the component frame is the fallback
+	FTransform OriginTransform = OriginComponent->GetComponentTransform();
+	if (OriginComponent->DoesSocketExist(DebuggerSocketName))
+	{
+		OriginTransform = OriginComponent->GetSocketTransform(DebuggerSocketName);
+	}
+
+	const FVector OriginLocation = OriginTransform.GetLocation();
+	const FRotator OriginRotation = OriginTransform.Rotator();
+	DrawDebugCoordinateSystem(World, OriginLocation, OriginRotation, DebugAxisLength);
+
+	for (const TPair<FName, FVector>& Anchor : Anchors)
+	{
+		const FVector AnchorWorldPosition = OriginTransform.TransformPosition(Anchor.Value);
+		DrawDebugSphere(World, AnchorWorldPosition, DebugAnchorRadius, DebugAnchorSegments,
+			FColor::Yellow, false, -1.f, 0, DebugAnchorThickness);
+
+		const FString AnchorLabel = Anchor.Key.ToString();
+		DrawDebugString(World, AnchorWorldPosition, AnchorLabel, nullptr, FColor::Yellow, 0.f);
+	}
+}
+#endif

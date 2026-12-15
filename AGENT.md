@@ -15,6 +15,7 @@ Unreal Engine 5.8 plugin (`LazarusProtocol` project). Module: `Source/WeaponAnim
 5. **Every `USTRUCT` / `UCLASS` in a `Public/` header needs `WEAPONANIMPLUGIN_API`.** Without it, another module that references `StaticStruct()` (a UPROPERTY of that type, a BP variable, `TInstancedStruct::Make<T>`) fails to link. `CoreUObject` / `Engine` are public dependencies in `Build.cs` for the same reason.
 6. **Default values have exactly one owner.** Profile structs (`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct`) carry their defaults in their member initializers; a params constructor only overrides what genuinely differs per profile. Never set the same field in both places. (`FWeaponRecoilStruct` is legacy-only and now lives in `CPP_WeaponAnimComponent_OLD.h`.)
 7. Update `Docs/Design/WeaponAnimator.md` **and** `Docs/Tech/WeaponAnimator技术方案.md` in the same change whenever an architectural invariant below moves. Docs are Chinese, code is English.
+8. **Every debug-only feature is gated by `WEAPONANIM_DEBUG`** (`Public/WeaponAnimDebug.h`, currently `WITH_EDITOR`), so it exists in editor builds only and never reaches a packaged game. Gate the implementation and the non-reflected state with `#if WEAPONANIM_DEBUG`; keep reflected declarations (UFUNCTION / UPROPERTY) **outside** it — UHT rejects unknown preprocessor blocks around them and a BlueprintCallable entry point that vanishes in packaged builds breaks the Blueprints calling it — and give such an entry point an empty body instead. Do not gate on `ENABLE_DRAW_DEBUG` alone: it is still 1 in Development game builds.
 
 ---
 
@@ -38,6 +39,7 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
 - **Pose transitions blend from a frozen snapshot.** `SetTargetPose` freezes the current `OutputTransform` into `TransitionFromTransform` and blends from that, so switching again mid-transition continues from what is on screen instead of jumping back.
 - **`Instanced` is not needed any more.** Poses store `TInstancedStruct` params (pure data, value copy), so no `Instanced` / `DefaultToInstanced` / `EditInlineNew` anywhere. UHT only accepts `Instanced` on an object / array of objects / set of objects / map with object value — never use `TMap<FName, TArray<Animator>>`.
 - The component only outputs a transform. It must never hold or drive `WeaponRoot` / `Sight` / `CameraRoot`.
+- **Debug drawing is read-only and is the only place that touches a scene component.** `AttachDebugger(OriginComponent, SocketName)` stores a `TWeakObjectPtr`; `DrawDebugger()` at the end of `TickComponent` draws the origin frame (the socket frame when `DoesSocketExist`, else the component frame) plus every anchor with single-frame `DrawDebug*` calls. It never drives the component. `DetachDebugger()` stops it; a null origin only warns. All of it is gated by `WEAPONANIM_DEBUG` (hard rule 8): outside the editor the two entry points are empty and the state does not exist.
 
 ---
 
@@ -64,7 +66,7 @@ Each animator owns exactly one config (+ its own runtime state). Never reintrodu
 
 `FWeaponAnimEvalSpec` stays minimal: `DeltaTime`, `ControlRotationDelta`, `InputVector`, `AnimComponent`. Do not add state-like fields (aiming flags, stance, speed) — that is pose data, or something the animator derives itself. There is **no shared clock**: phase-continuous effects integrate their own phase from `DeltaTime`, so do not add a `Time` field back.
 
-**Input space:** `InputVector` is in **aim space** (X = forward, Y = right). The component unrotates the CMC's world-space `GetLastInputVector()` by the aim yaw; never feed a world-space vector straight into an animator. `ControlRotationDelta` is already rescaled to a 60 Hz reference frame, so effect amplitude does not depend on the real frame rate — do not divide it by `DeltaTime` again.
+**Input space:** `InputVector` is in **aim space** (X = forward, Y = right). The component unrotates the CMC's world-space `GetLastInputVector()` by the aim yaw; never feed a world-space vector straight into an animator. `ControlRotationDelta` is an angular velocity (degrees per second, the per-frame aim delta divided by `DeltaTime`), so effect amplitude does not depend on the real frame rate — do not divide it by `DeltaTime` again. There is no reference-frame-rate constant: the input unit is degrees per second, and the sway multipliers (`SwayYawMultiplier` / `SwayPitchMultiplier`, defaults `5 / 60`) are degrees of sway per degree per second.
 
 **Phase:** phase-continuous effects must integrate their own phase from `DeltaTime` (see `UWeaponAnimator_Bob`). Never compute `Time * Frequency` when the frequency can change — the blended frequency would shift the whole waveform by `Time * dFrequency` and turn the effect into noise.
 
@@ -83,7 +85,7 @@ Event entry points live on `UWeaponAnimComponent` (`Fire`, `JumpStart`, `JumpMid
 - ADS is pose switching only; there is no ADS state in the eval spec.
 - **`ADSCorrection` is dead on purpose.** The anchor (pivot) mechanism replaces it: an effect that should not move the sight gets the sight position as its pivot, and the pivot correction keeps that point fixed. No `ADSAlignAnimator`, no post-blend hook.
 - **No editor preview:** animators are only built in `BeginPlay` / `LoadAnimDefinition` and the component does not tick in editor, so tuning curves requires PIE. `OnConstruction` build + `bTickInEditor` is the next big usability item.
-- **No content assets yet:** `Content/` has no `UWeaponAnimDefinition` and `BP_WeaponAnimComponent` still derives from the old component, so the new system has not been exercised in editor / PIE.
+- **No content assets yet:** `Content/` has no `UWeaponAnimDefinition` and `BP_WeaponAnimComponent` still derives from the old component, so the new system has not been exercised in editor / PIE. (`UWeaponAnimComponent` is `Blueprintable` now, so a BP can derive from it; the existing asset still needs a manual reparent.)
 - The `CPP_WeaponAnimComponent` → `CPP_WeaponAnimComponent_OLD` rename has no `CoreRedirects` entry; existing assets referencing the old class name need manual migration.
 - `LazarusProtocolCharacter.h` still carries a dead `class UCPP_WeaponAnimComponent;` forward declaration and includes `CPP_WeaponAnimComponent_OLD.h`.
 

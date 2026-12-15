@@ -12,15 +12,22 @@ struct WEAPONANIMPLUGIN_API FWeaponSwayStruct
 {
 	GENERATED_BODY()
 
+	/**
+	 * Degrees of sway per degree per second of aim rotation. The old component fed raw per-frame
+	 * degrees and used 5 here, so the ported value is 5 per 60 Hz frame.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
-	float SwayYawMultiplier = 5.f;
+	float SwayYawMultiplier = 5.f / 60.f;
 
+	/** See SwayYawMultiplier */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
 	float SwayYawMax = 15.f;
 
+	/** See SwayYawMultiplier */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
-	float SwayPitchMultiplier = 5.f;
+	float SwayPitchMultiplier = 5.f / 60.f;
 
+	/** See SwayYawMultiplier */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
 	float SwayPitchMax = 15.f;
 };
@@ -44,8 +51,8 @@ struct WEAPONANIMPLUGIN_API FWeaponSwayParams : public FWeaponAnimatorParamsBase
  * Weapon sway: rotates against the aim rotation delta, clamped by the profile and
  * smoothed with an interp rate.
  *
- * Spec.ControlRotationDelta is already normalized to a 60 Hz reference frame, so the amplitude
- * does not change with the real frame rate.
+ * Spec.ControlRotationDelta is an angular velocity (degrees per second), so the amplitude does
+ * not change with the real frame rate.
  *
  * The profile is this animator's own params; per-stance or ADS variants are separate poses.
  */

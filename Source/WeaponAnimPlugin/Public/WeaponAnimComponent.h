@@ -7,10 +7,12 @@
 #include "Animators/WeaponAnimatorInterfaces.h"
 #include "Components/ActorComponent.h"
 #include "Config/WeaponAnimDefinition.h"
+#include "WeaponAnimDebug.h"
 #include "WeaponAnimComponent.generated.h"
 
 class UWeaponAnimatorBase;
 class UWeaponAnimDefinition;
+class USceneComponent;
 
 /** Runtime animators of one pose, parallel to FWeaponPoseEntry::Animators */
 USTRUCT()
@@ -22,7 +24,7 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseRuntime
 	TArray<TObjectPtr<UWeaponAnimatorBase>> Animators;
 };
 
-UCLASS(ClassGroup=(Custom), meta=(BlueprintSpawnableComponent))
+UCLASS(ClassGroup=(Custom), Blueprintable, meta=(BlueprintSpawnableComponent))
 class WEAPONANIMPLUGIN_API UWeaponAnimComponent : public UActorComponent
 {
 	GENERATED_BODY()
@@ -120,6 +122,22 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Anchor")
 	void SetAnchorPosition(FName AnchorName, FVector Position);
 
+	// --- debug ---
+	/**
+	 * Attaches the debug drawer and keeps drawing every anchor of Anchors from now on, until
+	 * DetachDebugger is called. Anchors are rest weapon space points, so they are drawn in the
+	 * frame of OriginComponent: its SocketName socket when that socket exists (this is what makes
+	 * skeletal mesh sockets work), the component transform otherwise.
+	 *
+	 * Editor builds only (WEAPONANIM_DEBUG); outside the editor both calls are no-ops.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Debug")
+	void AttachDebugger(USceneComponent* OriginComponent, FName SocketName = NAME_None);
+
+	/** Stops the drawing started by AttachDebugger */
+	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Debug")
+	void DetachDebugger();
+
 private:
 	/** Animators instantiated from the params, one list per pose (same order as Poses) */
 	UPROPERTY()
@@ -176,6 +194,15 @@ private:
 	TArray<IWeaponFireAnimator*> FireAnimators;
 	TArray<IWeaponJumpAnimator*> JumpAnimators;
 	TArray<IWeaponTiltAnimator*> TiltAnimators;
+
+	// --- debug drawing ---
+#if WEAPONANIM_DEBUG
+	void DrawDebugger();
+	/** Weak on purpose: drawing stops as soon as the origin component is destroyed */
+	TWeakObjectPtr<USceneComponent> DebuggerOriginComponent;
+	/** Socket of DebuggerOriginComponent used as the debug frame while it exists */
+	FName DebuggerSocketName = NAME_None;
+#endif
 
 	/** Visits every runtime animator and caches the capability interfaces it implements */
 	void RebuildAnimatorCaches();

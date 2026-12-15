@@ -29,12 +29,12 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimEvalSpec
 	float DeltaTime = 0.f;
 
 	/**
-	 * Aim rotation change since the previous frame, normalized to a 60 Hz reference frame
-	 * (degrees per 1/60 s).
+	 * Aim rotation change since the previous frame, as an angular velocity (degrees per second).
 	 *
 	 * A raw per-frame delta shrinks as the frame rate rises, which would make frame-rate
 	 * dependent effects such as sway several times weaker at 144 Hz than at 30 Hz. The component
-	 * rescales it here so the authored tuning stays valid at any frame rate.
+	 * divides it by the frame delta here, so animators consume it as-is and must not divide by
+	 * DeltaTime again.
 	 */
 	UPROPERTY(BlueprintReadWrite, Category = "AnimEval")
 	FRotator ControlRotationDelta = FRotator::ZeroRotator;

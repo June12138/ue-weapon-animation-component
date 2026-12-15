@@ -11,6 +11,7 @@
 ## UWeaponAnimComponent
 
 - 父类：ActorComponent
+- 类标记：`UCLASS(ClassGroup=(Custom), Blueprintable, meta=(BlueprintSpawnableComponent))` —— **蓝图可派生**，也能直接作为组件添加到 Actor
 - 职责：驱动求值、管理 Pose 切换与 Blend、对外输出最终 Transform
 - **没有共享时钟**：组件只提供 `DeltaTime`，相位连续型效果各自积分自己的相位（见下面 Bob 那节）
 
@@ -22,7 +23,8 @@ Component.Tick
   ├─ EvaluateAllPoses()             // 每个 Pose 各求值一次，链式相乘，结果缓存进 PoseOutputs
   ├─ TransitPose()                  // 推进 BlendAlpha
   ├─ Blend(TransitionFromTransform, PoseOutputs[TargetPose], BlendAlpha)
-  └─ 输出最终 Transform
+  ├─ 输出最终 Transform
+  └─ DrawDebugger()               // 挂了调试器才画（目标坐标系 + 所有锚点），否则直接返回
 ```
 
 **为什么必须全量求值**：Animator 持有运行时状态（后坐 kick / 渐进偏移、Bob 相位、Jump 状态机、Tilt 平滑）。只求值参与 Blend 的 Pose 会让其余 Pose 的状态冻结 —— 更糟的是事件仍然广播给全部 Pose，于是休眠 Pose 的 Kick 收到 `OnFire()` 后 `bIsPlayingKick = true` 但 `CurrentKickTime` 永远停在 0，切到该 Pose 的那一帧会凭空播一次 kick。全量求值一次解决「状态冻结」「切 Pose 跳变」「事件与积分不同步」三个问题，代价只有 N(Pose) × M(Animator) 次 `Evaluate`。
@@ -44,6 +46,8 @@ Component.Tick
 | bool | bIsTransitioning | 是否正在过渡 |
 | FWeaponAnimEvalSpec | EvalSpec | 每帧组装，下发给 Pose |
 | `TMap<FName, FVector>` | Anchors | 预设锚点表（根/武器局部空间），Animator 按名字引用 |
+| `TWeakObjectPtr<USceneComponent>` | DebuggerOriginComponent | 调试绘制的目标坐标系组件（弱引用，目标销毁即停止绘制）；未挂调试器时为空 |
+| FName | DebuggerSocketName | 调试绘制的 socket 名；目标组件上存在该 socket 时用 socket 坐标系 |
 
 > **没有 `BlendCurve` / `BlendTime`**：过渡时长是 `SetTargetPose(PoseName, TransitionTime)` 的参数，alpha 线性推进；需要曲线时在外部自行映射。
 
@@ -69,6 +73,32 @@ Component.Tick
 | 可编辑性 | 资产侧 `EditDefaultsOnly`（策划在 DA 里配）；组件侧 `EditAnywhere` 是**生效表**，有 DA 时会被 DA 的表整体覆盖（和 `Poses` 同一套语义），没有 DA 时才用内联的值 |
 
 > **锚点表跟着 DA 走**：一份资产就带齐一把枪的全部动画配置（姿态 + 旋转中心），不用在每个 Actor 上再配一遍。代价是同一份 DA 不再能跨不同挂点复用 —— 若确实需要多套锚点（左手/右手/不同枪型），做法是**复制一份 DA**，而不是在组件上改锚点。若要进一步收敛，可以把坐标升级为 `EPivotAnchor` 枚举引用，让不同 DA 共享同一套标准锚点语义。
+
+### 调试绘制（AttachDebugger）
+
+`AttachDebugger(USceneComponent* OriginComponent, FName SocketName)` 把一个**只读调试绘制**挂到组件上：从调用之后的每一帧，组件把所有锚点画在目标坐标系里，直到 `DetachDebugger()`。
+
+| 项 | 约定 |
+| --- | --- |
+| 目标坐标系 | 传入的 `OriginComponent`。若它存在名为 `SocketName` 的 socket（`USceneComponent::DoesSocketExist`，骨骼网格 / 任何暴露 socket 的组件都适用），用**该 socket 的世界变换**；否则用组件自身变换。同一份调用既能指向静态网格根，也能指向骨骼网格 socket |
+| 绘制内容 | 目标坐标系原点（`DrawDebugCoordinateSystem`）+ `Anchors` 里每个锚点（`DrawDebugSphere` + 名字 `DrawDebugString`）；世界坐标 = `OriginTransform.TransformPosition(Anchor)` |
+| 持续性 | 每帧在 `TickComponent` 末尾重画，线条/文字都是**单帧生命期**，不留持久图形；运行期 `SetAnchorPosition` 改了锚点表会立即反映 |
+| 引用方式 | 目标组件用 `TWeakObjectPtr` 保存：目标组件销毁后绘制自动停止。**只读**，不驱动、不修改任何场景组件 |
+| 停止 | 传 `nullptr` 只 Warning、**不**生效（也不改变已有状态）；要停止请调 `DetachDebugger()` |
+| 编译期 | 实现与状态全部包在 `WEAPONANIM_DEBUG`（= `WITH_EDITOR`）里；编辑器以外的构建中两个入口是**空函数**、无状态、不画任何东西 |
+
+> 这是**调试可视化，不是副作用通道**：组件仍然只输出一个 Transform，锚点语义（根局部空间的旋转中心）不变，也不构成“组件持有场景组件”。绘制发生在组件 Tick 里，所以只能在 PIE / 游戏里看到（编辑器预览仍未实现）。
+> socket 缺失时回退到组件坐标系是**有意行为**（静态网格根本没有 socket），只在挂载时打一条 Verbose 提示，不算错误。
+
+### 调试功能的编译开关（WEAPONANIM_DEBUG）
+
+**插件内所有调试功能一律走 `WEAPONANIM_DEBUG`**（定义在 `Public/WeaponAnimDebug.h`，当前 = `WITH_EDITOR`）：调试代码只存在于编辑器构建，**不进任何包体**（包括 Development 游戏包）。
+
+| 规则 | 说明 |
+| --- | --- |
+| 实现与非反射状态 | 用 `#if WEAPONANIM_DEBUG` 包住 |
+| 反射声明（UFUNCTION / UPROPERTY） | **留在宏外**。UHT 不认自定义宏（只接受 `WITH_EDITOR` / `WITH_EDITORONLY_DATA` 这类内置条件）；而且 BlueprintCallable 入口如果在打包构建里消失，调用它的蓝图会直接坏掉 —— 所以入口保留声明、**函数体为空**，编辑器外调用 = 空操作 |
+| 入口约定 | 调试入口统一放 `WeaponAnim|Debug` 分类，行为（含“编辑器外为空操作”）写在头文件注释里 |
 
 ### 事件模型
 
@@ -415,7 +445,7 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 | 字段 | 说明 |
 | --- | --- |
 | DeltaTime | 帧间隔 |
-| ControlRotationDelta | Aim 朝向的每帧变化量，**已归一化到 60 Hz 参考帧**（度 / (1/60 s)） |
+| ControlRotationDelta | Aim 朝向的变化量，**角速度**（度/秒）= 每帧朝向差 / `DeltaTime` |
 | InputVector | 移动意图，**aim 空间**：X = 前、Y = 右、Z = 上，幅度 ≤ 1 |
 | AnimComponent | 求值所属组件，仅用于解析锚点 |
 
@@ -423,7 +453,9 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 
 **没有共享时钟**：原本有一个 `Time`（共享累计时间）字段，但 Bob 改成相位积分后就没有消费者了，已删除。相位连续型效果一律自己用 `DeltaTime` 积分相位 —— 这也是正确做法（见上面 Bob 那节）。
 
-**`ControlRotationDelta` 的归一化**：原始的每帧朝向差会随帧率升高而变小，同样的甩枪速度在 144 Hz 下只有 30 Hz 的 1/5，Sway 幅度会差好几倍。组件在 `CollectInput` 里乘 `60 * DeltaTime` 把它折算回 60 Hz 的等价量，这样既有的 `SwayYawMultiplier` / `SwayYawMax` 调参**不用改**就能在任意帧率下保持一致。**不要再除一次 `DeltaTime`**。
+**`ControlRotationDelta` 的单位**：原始的每帧朝向差会随帧率升高而变小，同样的甩枪速度在 144 Hz 下只有 30 Hz 的 1/5，Sway 幅度会差好几倍。组件在 `CollectInput` 里**除以 `DeltaTime`** 把它换成角速度（度/秒），任意帧率下同一甩枪速度得到同一个值。**animator 里不要再除一次 `DeltaTime`**。
+
+> 没有参考帧率常量：`SwayYawMultiplier` / `SwayPitchMultiplier` 的含义因此从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`（旧组件就是拿 60 Hz 下的每帧度数调出来的）。`SwayYawMax` / `SwayPitchMax` 是输出角度上限，不变。
 
 **`InputVector` 的坐标系**：CMC 的 `GetLastInputVector()` 返回的是**世界空间**向量（引擎注释明确写了 "in world space"），而 `MovementOffset` 把 `X` 当前、`Y` 当右使用。组件用 aim yaw 做 `UnrotateVector` 转换；直接把世界空间向量喂给 animator 的话，只有角色面朝世界 +X 时才正确，面朝 +Y 时武器会往侧面甩。`InputVector.Z` 对 CMC 恒为 0，所以 `MovementOffsetMax.Z` 是死参数。
 
@@ -459,7 +491,7 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 | 旧数据块改名 | TODO：`FWeapon*Struct` → `FWeapon*Profile`，与删除旧组件一起做（改名会让旧 BP 资产的序列化数据失配） |
 | 事件族接口划分 | 已定：按能力族拆为 `IWeaponFireAnimator` / `IWeaponJumpAnimator` / `IWeaponTiltAnimator`，纯 native 接口，基类不声明事件 |
 | Animator 具体事件族清单 | 随需求新增接口（新族只动接口 + 组件缓存 + 转发） |
-| 输入坐标系 | 已定：`InputVector` 是 aim 空间（组件做 world → aim 转换）；`ControlRotationDelta` 归一化到 60 Hz 参考帧 |
+| 输入坐标系 | 已定：`InputVector` 是 aim 空间（组件做 world → aim 转换）；`ControlRotationDelta` 是角速度（度/秒，组件除以 `DeltaTime`） |
 | Bob 相位 | 已修：改为 `DeltaTime` 积分；放弃「跨 Pose 相位同步」（不同频率本来不可能同相） |
 | 默认值归属 | 已定：profile struct 的成员初始化器是唯一来源，params 构造函数只覆盖按 profile 不同的字段 |
 | 曲线方案 | **已实现**。用 `UCurveTable` 承载 6 个自由度的归一化曲线，行名固定为 `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`（一张表 = 一个效果）；曲线只提供**乘性形状**，幅度仍走手动原始值；读表与采样函数放在 `UWeaponAnimatorBase`。详见“曲线采样”一节 |
