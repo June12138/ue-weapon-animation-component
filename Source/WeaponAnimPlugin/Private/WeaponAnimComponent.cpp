@@ -285,11 +285,24 @@ int32 UWeaponAnimComponent::FindPoseIndex(FName PoseName) const
 
 FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 {
-	FTransform Output = FTransform::Identity;
+	// The chain is built from the outside in: the first animator in the array is the outermost
+	// (final parent) transform, and every following animator is nested inside it.
+	//
+	// The pivot of a layer depends on the layers around it, so it cannot be resolved inside the
+	// animator: the component does it here, while it chains the pose.
+	//
+	//   Outer  = the chain of the layers evaluated so far (the outer ones)
+	//   Anchor = the anchor in the parent space, i.e. in the space the final result lives in
+	//   Pivot  = Anchor pulled back through Outer, minus the layer's own displacement
+	//
+	// The subtraction of the displacement is what makes the anchor stay where it is: the
+	// animator moves the weapon by its displacement, and the pivot has to move with it, so the
+	// anchor is not dragged along by the displacement.
+	FTransform Outer = FTransform::Identity;
 
 	if (!RuntimePoses.IsValidIndex(PoseIndex))
 	{
-		return Output;
+		return Outer;
 	}
 
 	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimePoses[PoseIndex].Animators)
@@ -298,10 +311,74 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 		{
 			continue;
 		}
-		Output = Animator->Evaluate(EvalSpec) * Output;
+
+		// The animator produces its own local transform only; the pivot is applied here.
+		const FTransform Raw = Animator->Evaluate(EvalSpec);
+
+		// The anchor lives in the parent space, so it has to be pulled back through the chain
+		// that was already evaluated (the outer layers) to get into this layer's space.
+		// The layer's own displacement is subtracted as well: the displacement moves the weapon,
+		// and the pivot has to move with it, so the anchor is not dragged along.
+		FVector Pivot = FVector::ZeroVector;
+		FVector Anchor = FVector::ZeroVector;
+		if (TryGetAnchor(Animator->GetAnchorName(), Anchor))
+		{
+			const FVector AnchorInLayerSpace = Outer.InverseTransformPosition(Anchor);
+			Pivot = AnchorInLayerSpace - Raw.GetLocation();
+		}
+
+		// Rotate around the pivot instead of around the origin: L' = L + P - Q*P
+		const FQuat Rotation = Raw.GetRotation();
+		const FVector Location = Raw.GetLocation() + Pivot - Rotation.RotateVector(Pivot);
+
+		Outer = FTransform(Rotation, Location, FVector::OneVector) * Outer;
 	}
 
-	return Output;
+	return Outer;
+}
+
+bool UWeaponAnimComponent::TryGetAnchor(FName AnchorName, FVector& OutPosition) const
+{
+	if (AnchorName.IsNone())
+	{
+		return false;
+	}
+
+	const FVector* Found = Anchors.Find(AnchorName);
+	if (!Found)
+	{
+		return false;
+	}
+
+	OutPosition = *Found;
+	return true;
+}
+
+FVector UWeaponAnimComponent::GetPoseAnchor(int32 PoseIndex) const
+{
+	if (!Poses.IsValidIndex(PoseIndex))
+	{
+		return FVector::ZeroVector;
+	}
+
+	// The first animator with a usable anchor decides the pose's anchor: a pose normally uses
+	// the same anchor everywhere, and the first one is the deterministic choice.
+	for (const TInstancedStruct<FWeaponAnimatorParamsBase>& Params : Poses[PoseIndex].Animators)
+	{
+		const FWeaponAnimatorParamsBase* ParamsBase = Params.GetPtr<FWeaponAnimatorParamsBase>();
+		if (!ParamsBase)
+		{
+			continue;
+		}
+
+		FVector Anchor = FVector::ZeroVector;
+		if (TryGetAnchor(ParamsBase->AnchorName, Anchor))
+		{
+			return Anchor;
+		}
+	}
+
+	return FVector::ZeroVector;
 }
 
 void UWeaponAnimComponent::EvaluateAllPoses()
@@ -345,8 +422,14 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	}
 
 	// 3. Blend from the transform frozen when the transition started, so switching again
-	//    mid-transition continues from what is on screen instead of jumping back
-	OutputTransform = BlendTransforms(TransitionFromTransform, GetPoseOutput(TargetPoseIndex), PoseTransitionAlpha);
+	//    mid-transition continues from what is on screen instead of jumping back.
+	//    The blend is pivot-aware (see BlendTransforms): the point both poses carry onto the
+	//    anchor is held where it is while the transition runs, so the crosshair does not drift.
+	const FTransform TargetOutput = GetPoseOutput(TargetPoseIndex);
+	// The pivot is the weapon-space point that the target pose maps onto its anchor (a blend
+	// pivot lives in the space the transforms consume, not in the parent space).
+	const FVector BlendPivot = TargetOutput.InverseTransformPosition(GetPoseAnchor(TargetPoseIndex));
+	OutputTransform = BlendTransforms(TransitionFromTransform, TargetOutput, PoseTransitionAlpha, BlendPivot);
 
 #if WEAPONANIM_DEBUG
 	// 4. Debug drawing; does nothing while no debugger is attached
@@ -368,7 +451,7 @@ void UWeaponAnimComponent::TransitPose(float DeltaTime)
 	}
 }
 
-FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const FTransform& To, float Alpha)
+FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const FTransform& To, float Alpha, const FVector& Pivot)
 {
 	if (Alpha <= KINDA_SMALL_NUMBER)
 	{
@@ -379,11 +462,19 @@ FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const F
 		return To;
 	}
 
-	FTransform Result;
-	Result.SetLocation(FMath::Lerp(From.GetLocation(), To.GetLocation(), Alpha));
-	Result.SetRotation(FQuat::Slerp(From.GetRotation(), To.GetRotation(), Alpha));
-	Result.SetScale3D(FVector::OneVector);
-	return Result;
+	// Both poses carry Pivot (a weapon-space point) onto the same parent-space anchor, so the
+	// blend has to keep that image where it is. Decompose each transform into "rotation around
+	// Pivot" plus "where Pivot goes", blend the two parts separately and compose them again:
+	//
+	//   F(p) = R(p - Pivot) + F(Pivot)          ->  R blends with Slerp, F(Pivot) with Lerp
+	//
+	// Blending the raw locations instead would slide the image of Pivot along an arc, so the
+	// crosshair would drift during a transition even though each pose holds it fixed.
+	const FQuat Rotation = FQuat::Slerp(From.GetRotation(), To.GetRotation(), Alpha);
+	const FVector PivotImage = FMath::Lerp(From.TransformPosition(Pivot), To.TransformPosition(Pivot), Alpha);
+	const FVector Location = PivotImage - Rotation.RotateVector(Pivot);
+
+	return FTransform(Rotation, Location, FVector::OneVector);
 }
 
 void UWeaponAnimComponent::LoadAnimDefinition()

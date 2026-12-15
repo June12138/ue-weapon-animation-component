@@ -2,7 +2,6 @@
 
 
 #include "Animators/WeaponAnimatorBase.h"
-#include "WeaponAnimComponent.h"
 #include "Animators/WeaponAnimEvalSpec.h"
 #include "Config/WeaponAnimatorParams.h"
 #include "Curves/RichCurve.h"
@@ -189,19 +188,12 @@ FRotator UWeaponAnimatorBase::JitterRotator(const FRotator& Value, const FRotato
 
 FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
-	// Pivot correction for rotating about an anchor: L' = L + (A - Q * A)
-	//  - A == 0 (no anchor, or anchor at origin) contributes nothing, leaving a pure translation
-	//  - only the anchor term is added; the animator's own offset is not rotated by its own rotation,
-	//    so a base animator keeps its configured position instead of orbiting the origin
-	const FQuat Rotation = Output.GetRotation();
-	const FVector Anchor = Spec.AnimComponent ? Spec.AnimComponent->GetAnchorPosition(AnchorName) : FVector::ZeroVector;
-
-	if (!Rotation.IsIdentity() && !Anchor.IsNearlyZero())
-	{
-		Output.SetLocation(Output.GetLocation() + Anchor - Rotation.RotateVector(Anchor));
-	}
-
-	// This system is rigid-only, so force scale to 1 and keep upstream transform multiplication clean
+	// The animator only produces its own local transform. The pivot correction around the
+	// anchor is applied by the component while it chains the pose (see EvaluatePose), because
+	// the pivot of a layer depends on the outer chain and therefore cannot be resolved here.
+	//
+	// This system is rigid-only, so force scale to 1 and keep upstream transform multiplication
+	// clean (the component inverts the outer chain to resolve the pivots).
 	Output.SetScale3D(FVector::OneVector);
 
 	return Output;

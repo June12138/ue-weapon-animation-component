@@ -14,10 +14,11 @@ class UCurveTable;
 /**
  * A single animation effect.
  *
- * The location/rotation composition lives here: subclasses only write their own local
- * transform (Output) and the base Evaluate applies the pivot correction around the anchor
- * named by AnchorName (a point in rest weapon space). New effects therefore never deal with
- * anchor math, and Blueprint subclasses inherit the same behavior.
+ * An animator only produces its own local transform: subclasses write Output (a rigid
+ * rotation + translation) and Evaluate returns it unchanged. Pivot math is NOT done here -
+ * UWeaponAnimComponent::EvaluatePose resolves the pivot of every animator while it chains the
+ * pose, so new effects never deal with anchors and Blueprint subclasses inherit the same
+ * behavior.
  *
  * Config lives in the params structs (FWeaponAnimatorParamsBase and its subclasses), which are
  * plain data stored in the pose. Init copies that data into the animator once, when the
@@ -42,9 +43,23 @@ public:
 	 */
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& Params);
 
-	/** Evaluated by the pose in array order (earlier = outer/parent) */
+	/**
+	 * Evaluated by the pose in array order (earlier = outer/parent).
+	 *
+	 * Returns this animator's own local transform, unchanged. The pivot correction around the
+	 * anchor named by AnchorName is applied by UWeaponAnimComponent::EvaluatePose while it
+	 * chains the pose, so the returned transform is not the final weapon transform.
+	 */
 	UFUNCTION(BlueprintCallable)
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec);
+
+	/**
+	 * The anchor this animator's rotation is applied around, resolved from the params at Init.
+	 *
+	 * Read by the component to resolve this animator's pivot while it chains the pose; the
+	 * animator itself never uses it.
+	 */
+	FName GetAnchorName() const { return AnchorName; }
 
 	/**
 	 * Clears this animator's runtime state (kick, phase, smoothed offsets) and leaves the params
@@ -54,7 +69,10 @@ public:
 	virtual void ResetState();
 
 protected:
-	/** Resolved from the params at Init; used by Evaluate for the anchor correction */
+	/**
+	 * Resolved from the params at Init. Read by the component to resolve this animator's pivot
+	 * while it chains the pose; the animator itself never uses it.
+	 */
 	FName AnchorName;
 
 	/**

@@ -30,7 +30,14 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimatorParamsBase
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Animator")
 	TSubclassOf<UWeaponAnimatorBase> AssociatedAnimatorClass;
 
-	/** Named anchor (the config asset's anchor table) this animator rotates around; None = origin */
+	/**
+	 * Named pivot (the config asset's anchor table) this animator's rotation is applied around;
+	 * None = no pivot correction (the animator rotates about its own origin).
+	 *
+	 * The anchor is a point in the parent space (the space the pose output ends up in) and it
+	 * stays there: the component resolves it into this animator's space when it chains the pose,
+	 * so the displacements of the animators around it never move the anchor.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
 	FName AnchorName;
 };

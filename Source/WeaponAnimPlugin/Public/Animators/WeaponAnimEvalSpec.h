@@ -47,7 +47,10 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimEvalSpec
 	UPROPERTY(BlueprintReadWrite, Category = "AnimEval")
 	FVector InputVector = FVector::ZeroVector;
 
-	/** Owning component; used to resolve anchors */
+	/**
+	 * Owning component. No longer used to resolve anchors (the component resolves every pivot
+	 * itself while it chains a pose); kept for animators that need to reach back to their owner.
+	 */
 	UPROPERTY(BlueprintReadWrite, Category = "AnimEval")
 	TObjectPtr<UWeaponAnimComponent> AnimComponent = nullptr;
 };

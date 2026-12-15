@@ -109,7 +109,12 @@ public:
 
 	// --- anchors ---
 	/**
-	 * Effective anchor table in rest weapon space, referenced by the pose params' AnchorName.
+	 * Effective anchor table in the parent space (the space the pose output ends up in).
+	 *
+	 * An anchor is a point that stays where it is: every rotation of the pose happens around it,
+	 * so a rotation never moves the point the anchor marks (the crosshair, for example). The
+	 * displacements of the animators still move the weapon, they just do not drag the anchor
+	 * along.
 	 *
 	 * Loaded from AnimDefinition::Anchors when an asset is set (the asset is the authoring
 	 * source); otherwise the inline table below is used as-is. The table stays mutable at
@@ -162,9 +167,33 @@ private:
 	 */
 	FTransform TransitionFromTransform = FTransform::Identity;
 	void TransitPose(float DeltaTime);
-	static FTransform BlendTransforms(const FTransform& From, const FTransform& To, float Alpha);
+	/**
+	 * Blends two transforms around a pivot.
+	 *
+	 * Pivot is a point in the space the transforms consume (weapon space, for example the point
+	 * the target pose carries onto its anchor). Both transforms are decomposed into "rotation
+	 * around Pivot" plus "where Pivot goes", and the two parts are blended separately, so a
+	 * point both poses hold fixed is held fixed during the transition as well. Blending the raw
+	 * transforms instead would slide that point along an arc while the transition runs.
+	 */
+	static FTransform BlendTransforms(const FTransform& From, const FTransform& To, float Alpha, const FVector& Pivot);
+	/** The anchor of a pose, in the parent space; ZeroVector when the pose has none */
+	FVector GetPoseAnchor(int32 PoseIndex) const;
+	/**
+	 * Looks an anchor up in the table.
+	 *
+	 * False when the name is None or not in the table: such an animator has no pivot and
+	 * rotates around its own origin, like before.
+	 */
+	bool TryGetAnchor(FName AnchorName, FVector& OutPosition) const;
 	int32 FindPoseIndex(FName PoseName) const;
-	/** Evaluates one pose entry, chaining its animators (earlier = outer) */
+	/**
+	 * Evaluates one pose entry, chaining its animators (earlier = outer).
+	 *
+	 * The pivot of every layer is resolved here (see the design doc): the anchor lives in the
+	 * parent space and is pulled back through the already evaluated outer chain, so it is not
+	 * moved by the displacements of the layers around it.
+	 */
 	FTransform EvaluatePose(int32 PoseIndex);
 	/**
 	 * Evaluates every pose exactly once and caches the results. Must not be called twice in the
