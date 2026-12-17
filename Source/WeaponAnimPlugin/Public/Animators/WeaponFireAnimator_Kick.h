@@ -12,7 +12,7 @@ class UCurveTable;
 
 /** Which component of the recoil direction drives one kick axis */
 UENUM(BlueprintType)
-enum class WEAPONANIMPLUGIN_API EWeaponKickRecoilAxis : uint8
+enum class EWeaponKickRecoilAxis : uint8
 {
 	/** The axis ignores the recoil direction */
 	None,
