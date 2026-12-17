@@ -24,8 +24,9 @@ void UWeaponFireAnimator_Gradual::Init(const TInstancedStruct<FWeaponAnimatorPar
 	}
 }
 
-void UWeaponFireAnimator_Gradual::OnFire()
+void UWeaponFireAnimator_Gradual::OnFire(FVector2D RecoilDirection)
 {
+	// The gradual offset is the same for every shot, so the recoil direction is not used here.
 	// Every shot restarts the window during which the offset keeps building, so a burst keeps
 	// the weapon pushed away and a single shot only builds it for AccumulateTime.
 	AccumulateTimeLeft = FMath::Max(Params.AccumulateTime, 0.f);

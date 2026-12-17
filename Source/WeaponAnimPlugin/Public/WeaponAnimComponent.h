@@ -95,8 +95,14 @@ public:
 	FTransform OutputTransform;
 
 	// --- gameplay events, broadcast to every animator of every pose ---
+	/**
+	 * One shot.
+	 * @param RecoilDirection direction the shot kicks towards in the aim plane (X = horizontal,
+	 *        Y = vertical); it is normalized before the animators see it, and a zero vector means
+	 *        the shot has no direction
+	 */
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
-	void Fire();
+	void Fire(FVector2D RecoilDirection);
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
 	void JumpStart();
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")

@@ -449,7 +449,7 @@ return Output;
 
 | 接口 | 方法 | 实现者 |
 | --- | --- | --- |
-| `IWeaponFireAnimator` | `OnFire()` | `UWeaponFireAnimator_Kick` / `UWeaponFireAnimator_Gradual` |
+| `IWeaponFireAnimator` | `OnFire(FVector2D RecoilDirection)` | `UWeaponFireAnimator_Kick` / `UWeaponFireAnimator_Gradual` |
 | `IWeaponJumpAnimator` | `OnJumpStart()` / `OnJumpMidAir()` / `OnJumpEnd()` | `UWeaponJumpAnimator_Offset` |
 | `IWeaponTiltAnimator` | `OnTiltChanged(int32)` | `UWeaponTiltAnimator_Roll` |
 
@@ -461,15 +461,17 @@ class WEAPONANIMPLUGIN_API IWeaponFireAnimator
 {
     GENERATED_BODY()
 public:
-    virtual void OnFire() = 0;
+    virtual void OnFire(FVector2D RecoilDirection) = 0;
 };
 
 // 实现方：
 class UWeaponFireAnimator_Kick : public UWeaponAnimatorBase, public IWeaponFireAnimator
 {
-    virtual void OnFire() override;
+    virtual void OnFire(FVector2D RecoilDirection) override;
 };
 ```
+
+**`RecoilDirection` 契约**：这一发后座推的方向，在瞄准平面内，X = 水平（右为正）、Y = 垂直（上为正）。组件在 `Fire` 里统一归一化，animator 只会拿到**单位向量**或**零向量**；零向量（未传 / 传了 NaN）= “这一发没有方向”，各 animator 按自己配置的幅度原样播放。Gradual 不使用这个参数。
 
 规则：
 
@@ -580,10 +582,13 @@ void UWeaponAnimComponent::RebuildAnimatorCaches()
     });
 }
 
-void UWeaponAnimComponent::Fire()
+void UWeaponAnimComponent::Fire(FVector2D RecoilDirection)
 {
     if (!EnsureInitialized(TEXT("Fire"))) { return; }   // BeginPlay 之前：Warning 一次并丢弃
-    for (IWeaponFireAnimator* Animator : FireAnimators) { Animator->OnFire(); }
+    // 零 / NaN 输入保持为零向量，animator 读作“这一发没有方向”
+    const bool bHasDirection = !RecoilDirection.ContainsNaN() && RecoilDirection.SizeSquared() > KINDA_SMALL_NUMBER;
+    const FVector2D Direction = bHasDirection ? RecoilDirection.GetSafeNormal() : FVector2D::ZeroVector;
+    for (IWeaponFireAnimator* Animator : FireAnimators) { Animator->OnFire(Direction); }
 }
 ```
 
@@ -657,7 +662,7 @@ NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
 | 4 | `Pitch` | 俯仰（度） |
 | 5 | `Yaw` | 偏航（度） |
 
-> 顺序 **X Y Z Roll Pitch Yaw** 与 UE `FRotator` 的 (Pitch, Yaw, Roll) **不同**。代码里旋转系数一律用 `FRotator` 承载（`.Roll` / `.Pitch` / `.Yaw`），顺手干掉“旋转装在 `FVector` 里、X 其实是 Pitch”的历史坑 —— 新的 `FWeaponFireKickStruct` 已改成 `FRotator`（旧 `FWeaponRecoilStruct` 仍是 `FVector`，仅旧组件使用）。
+> 顺序 **X Y Z Roll Pitch Yaw** 与 UE `FRotator` 的 (Pitch, Yaw, Roll) **不同**。代码里旋转系数一律用 `FRotator` 承载（`.Roll` / `.Pitch` / `.Yaw`），顺手干掉“旋转装在 `FVector` 里、X 其实是 Pitch”的历史坑 —— 新的 `FWeaponFireKickStruct` 每个自由度一个采样器（`Roll` / `Pitch` / `Yaw`），旋转不再打包（旧 `FWeaponRecoilStruct` 仍是 `FVector`，仅旧组件使用）。
 
 ### 4.6.3 基类 API（读表函数放基类）
 
@@ -701,7 +706,7 @@ protected:
 - **没有曲线表 → 原样返回原始值**（中性形状）；Kick 据此跳过 kick（与旧版“无曲线不踢”一致）。
 - **与旧实现等价**：旧 Recoil 是 `Lerp(0, Target, alpha)` = `Target * alpha`（一条曲线驱动 6 轴），把旧曲线复制进 6 行 → 逐轴等价，迁移零手感变化。
 - **渐进偏移不接曲线**：它的时间基是“随连发累积”，不是单次归一化进度；拆分后由独立的 `UWeaponFireAnimator_Gradual` 负责。
-- **旋转的旧打包**：旧 profile 的 `RecoilRotationOffset` 是 `FVector`（`X → Pitch`、`Y → Yaw`、`Z → Roll`），新的 `FWeaponFireKickStruct` 直接用 `FRotator`，不再需要拆包。
+- **旋转的旧打包**：旧 profile 的 `RecoilRotationOffset` 是 `FVector`（`X → Pitch`、`Y → Yaw`、`Z → Roll`）；新的 `FWeaponFireKickStruct` 每个自由度一个 `FWeaponKickAxisSampler`（`Roll` / `Pitch` / `Yaw` 各一个），不再有旋转打包。
 
 ### 4.6.5 GC 与内存
 
@@ -856,7 +861,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | Animator | 对应旧实现 | 驱动 | 备注 |
 | --- | --- | --- | --- |
 | `UWeaponAnimator_FixedDelta` | `BaseStates` | 静态 | 放数组首位即基座 |
-| `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：旋转配置从 `FVector` 打包换成 `FRotator`（`KickRotationOffset` / `KickRotationOffsetJitter`），不再拆包；恢复速率独立成 `KickRecoverRate` |
+| `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座方向响应，见设计文档“Kick 轴采样器”），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复速率独立成 `KickRecoverRate` |
 | `UWeaponFireAnimator_Gradual` | `UpdateRecoil`（渐进部分） | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
 | `UWeaponAnimator_Bob` | `UpdateBob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
 | `UWeaponAnimator_Sway` | `UpdateSway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp。**已修**：输入是角速度（度/秒），幅度不再随帧率变化 |
@@ -866,7 +871,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 
 所有 animator 都实现了 `ResetState()`。
 
-**默认值归属**：`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` 的默认值写在**自己的成员初始化器**里；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile`，因为 Idle / Move 本来就不同；Kick / Gradual / Sway 构造函数只设 `AssociatedAnimatorClass`）。之前 `FWeaponRecoilStruct` 自身默认 `RecoilOffset = (-8,2,0)`、params 构造函数又改成 `(-1,0,0)`，两套默认真值并存 —— 已统一。
+**默认值归属**：`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` 的默认值写在**自己的成员初始化器**里（Kick 的 6 个轴采样器默认值也在 `FWeaponFireKickStruct` 的成员初始化器里，采样器自身的默认值只是中性值）；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile`，因为 Idle / Move 本来就不同；Kick / Gradual / Sway 构造函数只设 `AssociatedAnimatorClass`）。之前 `FWeaponRecoilStruct` 自身默认 `RecoilOffset = (-8,2,0)`、params 构造函数又改成 `(-1,0,0)`，两套默认真值并存 —— 已统一。
 
 > `FWeaponRecoilStruct`（旧组件专用，含 `RecoilCameraShakeClass`）已随拆分搬到 `CPP_WeaponAnimComponent_OLD.h`，字段未改，brace-init 仍可用；删旧组件时一起删。
 

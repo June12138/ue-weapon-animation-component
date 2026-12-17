@@ -70,8 +70,8 @@ public:
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
 	virtual void ResetState() override;
 
-	/** IWeaponFireAnimator */
-	virtual void OnFire() override;
+	/** IWeaponFireAnimator; the gradual offset is direction independent, so the direction is ignored */
+	virtual void OnFire(FVector2D RecoilDirection) override;
 
 protected:
 	UPROPERTY()

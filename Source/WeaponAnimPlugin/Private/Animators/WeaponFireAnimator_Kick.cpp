@@ -26,7 +26,40 @@ void UWeaponFireAnimator_Kick::Init(const TInstancedStruct<FWeaponAnimatorParams
 	}
 }
 
-void UWeaponFireAnimator_Kick::OnFire()
+FWeaponKickAxisSampler::FWeaponKickAxisSampler(float InBaseValue, const FFloatRange& InRandomizedRange, float InRecoilPower,
+                                               EWeaponKickRecoilAxis InRecoilAxis)
+	: BaseValue(InBaseValue)
+	, RandomizedRange(InRandomizedRange)
+	, RecoilPower(InRecoilPower)
+	, RecoilAxis(InRecoilAxis)
+{
+}
+
+float FWeaponKickAxisSampler::SampleValue(const FVector2D& RecoilDirection) const
+{
+	const float LowerBound = RandomizedRange.GetLowerBoundValue();
+	const float UpperBound = RandomizedRange.GetUpperBoundValue();
+	const float Amplitude = BaseValue + FMath::FRandRange(LowerBound, UpperBound);
+
+	if (RecoilAxis == EWeaponKickRecoilAxis::None || RecoilDirection.IsNearlyZero())
+	{
+		// Nothing to follow: the axis keeps the amplitude it was authored with
+		return Amplitude;
+	}
+
+	const float Component = (RecoilAxis == EWeaponKickRecoilAxis::Horizontal) ? RecoilDirection.X : RecoilDirection.Y;
+	if (FMath::IsNearlyZero(Component))
+	{
+		// The recoil is perpendicular to this axis
+		return 0.f;
+	}
+
+	// Only a non-negative base reaches Pow, so an oblique direction can never produce a NaN weight
+	const float Weight = FMath::Sign(Component) * FMath::Pow(FMath::Abs(Component), RecoilPower);
+	return Amplitude * Weight;
+}
+
+void UWeaponFireAnimator_Kick::OnFire(FVector2D RecoilDirection)
 {
 	if (!Params.KickCurveTable)
 	{
@@ -39,8 +72,18 @@ void UWeaponFireAnimator_Kick::OnFire()
 		return;
 	}
 
-	KickTarget = JitterVector(Params.Kick.KickOffset, Params.Kick.KickOffsetJitter);
-	KickRotationTarget = JitterRotator(Params.Kick.KickRotationOffset, Params.Kick.KickRotationOffsetJitter);
+	// One sample per axis per shot: the curve table only shapes these targets afterwards, so
+	// nothing random happens per frame.
+	const FWeaponFireKickStruct& Kick = Params.Kick;
+	const float LocationX = Kick.LocationX.SampleValue(RecoilDirection);
+	const float LocationY = Kick.LocationY.SampleValue(RecoilDirection);
+	const float LocationZ = Kick.LocationZ.SampleValue(RecoilDirection);
+	const float Pitch = Kick.Pitch.SampleValue(RecoilDirection);
+	const float Yaw = Kick.Yaw.SampleValue(RecoilDirection);
+	const float Roll = Kick.Roll.SampleValue(RecoilDirection);
+
+	KickTarget = FVector(LocationX, LocationY, LocationZ);
+	KickRotationTarget = FRotator(Pitch, Yaw, Roll);
 	CurrentKickTime = 0.f;
 	bIsPlayingKick = true;
 
@@ -58,7 +101,7 @@ FTransform UWeaponFireAnimator_Kick::Evaluate(const FWeaponAnimEvalSpec& Spec)
 
 		const float NormalizedTime = CurrentKickTime / FMath::Max(Params.KickAnimTime, KINDA_SMALL_NUMBER);
 
-		// The curves only shape the kick: the raw values (plus the per shot jitter) stay the
+		// The curves only shape the kick: the per shot targets sampled in OnFire stay the
 		// amplitudes and the sampled curves scale them per axis.
 		const FTransform Shaped = SampleCurveTransform(Params.KickCurveTable, NormalizedTime, KickTarget, KickRotationTarget, /*bIsNormalized*/ true);
 

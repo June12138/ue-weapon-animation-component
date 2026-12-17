@@ -525,13 +525,18 @@ void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 	bIsTransitioning = true;
 }
 
-void UWeaponAnimComponent::Fire()
+void UWeaponAnimComponent::Fire(FVector2D RecoilDirection)
 {
 	if (!EnsureInitialized(TEXT("Fire"))) { return; }
 
+	// The animators read the direction as a unit vector. An unusable direction (zero, NaN) stays
+	// zero, which every fire animator reads as "this shot has no direction".
+	const bool bHasDirection = !RecoilDirection.ContainsNaN() && RecoilDirection.SizeSquared() > KINDA_SMALL_NUMBER;
+	const FVector2D Direction = bHasDirection ? RecoilDirection.GetSafeNormal() : FVector2D::ZeroVector;
+
 	for (IWeaponFireAnimator* Animator : FireAnimators)
 	{
-		Animator->OnFire();
+		Animator->OnFire(Direction);
 	}
 }
 

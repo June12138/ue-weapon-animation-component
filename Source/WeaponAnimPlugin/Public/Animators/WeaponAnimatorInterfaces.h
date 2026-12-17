@@ -38,8 +38,15 @@ class WEAPONANIMPLUGIN_API IWeaponFireAnimator
 {
 	GENERATED_BODY()
 public:
-	/** Called once per shot; animators without fire behavior simply do not implement this */
-	virtual void OnFire() = 0;
+	/**
+	 * Called once per shot; animators without fire behavior simply do not implement this.
+	 *
+	 * RecoilDirection is the direction the shot kicks towards, in the aim plane: X = horizontal
+	 * (right is positive), Y = vertical (up is positive). UWeaponAnimComponent::Fire normalizes it
+	 * before dispatching, so an animator always receives a unit vector or the zero vector; the zero
+	 * vector means the shot has no direction and every animator plays its authored amplitudes.
+	 */
+	virtual void OnFire(FVector2D RecoilDirection) = 0;
 };
 
 // ---------------------------------------------------------------------------

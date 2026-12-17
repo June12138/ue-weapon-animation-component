@@ -51,14 +51,15 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
 
 | Animator | Driven by |
 | --- | --- |
-| `FireAnimator_Kick` | `OnFire` event + `KickCurveTable` (one normalized curve per degree of freedom, rows `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`); single-shot kick only, no curve table means no kick |
-| `FireAnimator_Gradual` | `OnFire` event; drifts towards `GradualOffset` / `GradualRotationOffset` for `AccumulateTime` after every shot (reset per shot, so sustained fire keeps it building), then recovers |
+| `FireAnimator_Kick` | `OnFire(RecoilDirection)` event + one `FWeaponKickAxisSampler` per degree of freedom (sampled once per shot) + `KickCurveTable` (one normalized curve per degree of freedom, rows `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`); single-shot kick only, no curve table means no kick |
+| `FireAnimator_Gradual` | `OnFire` event (the recoil direction is ignored); drifts towards `GradualOffset` / `GradualRotationOffset` for `AccumulateTime` after every shot (reset per shot, so sustained fire keeps it building), then recovers |
 | `JumpAnimator_Offset` | `OnJumpStart` / `OnJumpMidAir` / `OnJumpEnd`; four-state machine driving a vertical offset |
 | `TiltAnimator_Roll` | `OnTiltChanged` / `SetTilt`; lateral offset + roll |
 | `Bob` | every frame: `Spec.DeltaTime` + `Spec.InputVector`; `IdleProfile`/`MoveProfile` blended with the smoothed input magnitude as alpha |
 | `FixedDelta` | static transform; first in the array = base |
 | `Sway` | `Spec.ControlRotationDelta` |
 | `MovementOffset` | `Spec.InputVector` |
+| `BSSpringDamperHandlagging` | `Spec.ControlRotationDelta` through a per-axis filter replicating `UBlendSpace`'s SpringDamper branch (`FMath::SpringDamperSmoothing`); each channel outputs direct `Location` / `Rotation` offsets |
 
 Config structs live in the header of the animator that uses them (no separate `*Struct.h` / `*Struct.cpp` pairs, no extra translation units). Only add a struct file when it is genuinely shared by several animators.
 

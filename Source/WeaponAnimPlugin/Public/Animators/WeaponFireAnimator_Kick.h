@@ -3,33 +3,101 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Math/Range.h"
 #include "WeaponAnimatorBase.h"
 #include "Animators/WeaponAnimatorInterfaces.h"
 #include "WeaponFireAnimator_Kick.generated.h"
 
 class UCurveTable;
 
-/** Kick parameters: the amplitude of a single shot */
+/** Which component of the recoil direction drives one kick axis */
+UENUM(BlueprintType)
+enum class WEAPONANIMPLUGIN_API EWeaponKickRecoilAxis : uint8
+{
+	/** The axis ignores the recoil direction */
+	None,
+	/** RecoilDirection.X */
+	Horizontal,
+	/** RecoilDirection.Y */
+	Vertical
+};
+
+/**
+ * Final value of one kick axis for a single shot.
+ *
+ * The amplitude is BaseValue plus a random delta sampled once per shot, and the recoil direction
+ * then decides how much of that amplitude the axis really gets. The kick curve table only shapes
+ * the sampled value over time, so one axis contributes exactly one number per shot.
+ */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponKickAxisSampler
+{
+	GENERATED_BODY()
+
+	FWeaponKickAxisSampler() = default;
+	FWeaponKickAxisSampler(float InBaseValue, const FFloatRange& InRandomizedRange, float InRecoilPower,
+	                       EWeaponKickRecoilAxis InRecoilAxis);
+
+	/** Amplitude of one shot on this axis, before the recoil direction is applied */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
+	float BaseValue = 0.f;
+
+	/** Additive delta sampled once per shot: the amplitude is BaseValue plus a random value in this range */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick|Randomness")
+	FFloatRange RandomizedRange = FFloatRange(0.f, 0.f);
+
+	/**
+	 * How strongly the recoil direction scales the amplitude: 0 keeps the full amplitude and only
+	 * lets the direction flip its sign, 1 scales it with the direction component, above 1 damps
+	 * the axis on oblique directions.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick|Recoil")
+	float RecoilPower = 1.f;
+
+	/** Which component of the recoil direction drives this axis */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick|Recoil")
+	EWeaponKickRecoilAxis RecoilAxis = EWeaponKickRecoilAxis::None;
+
+	/**
+	 * Value of this axis for one shot. Call it once per shot, never per frame.
+	 *
+	 * RecoilDirection is the unit direction of the recoil in the aim plane (X = horizontal,
+	 * Y = vertical), or the zero vector when the shot has no direction. A zero vector keeps the
+	 * full amplitude on every axis; a real direction with no component along this axis zeroes it.
+	 * The sign of BaseValue decides whether the axis follows or opposes the recoil direction.
+	 */
+	float SampleValue(const FVector2D& RecoilDirection) const;
+};
+
+/** Kick parameters: the amplitude of a single shot, one sampler per degree of freedom */
 USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponFireKickStruct
 {
 	GENERATED_BODY()
 
-	/** Final kick offset */
+	/** Final kick offset along X; the aim plane carries no depth, so the direction never drives it */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
-	FVector KickOffset = FVector(-1.f, 0.f, 0.f);
+	FWeaponKickAxisSampler LocationX = FWeaponKickAxisSampler(-1.f, FFloatRange(-0.5f, 0.5f), 1.f, EWeaponKickRecoilAxis::None);
 
-	/** Random kick offset */
+	/** Final kick offset along Y, driven by the horizontal recoil component */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
-	FVector KickOffsetJitter = FVector(1.f, 1.f, 0.5f);
+	FWeaponKickAxisSampler LocationY = FWeaponKickAxisSampler(0.f, FFloatRange(-0.5f, 0.5f), 1.f, EWeaponKickRecoilAxis::Horizontal);
 
-	/** Final kick rotation offset */
+	/** Final kick offset along Z, driven by the vertical recoil component */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
-	FRotator KickRotationOffset = FRotator(1.f, 0.f, 0.f);
+	FWeaponKickAxisSampler LocationZ = FWeaponKickAxisSampler(0.f, FFloatRange(-0.25f, 0.25f), 1.f, EWeaponKickRecoilAxis::Vertical);
 
-	/** Random kick rotation offset */
+	/** Final kick roll, driven by the horizontal recoil component */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
-	FRotator KickRotationOffsetJitter = FRotator(1.f, 2.f, 1.f);
+	FWeaponKickAxisSampler Roll = FWeaponKickAxisSampler(0.f, FFloatRange(-0.5f, 0.5f), 1.f, EWeaponKickRecoilAxis::Horizontal);
+
+	/** Final kick pitch, driven by the vertical recoil component */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
+	FWeaponKickAxisSampler Pitch = FWeaponKickAxisSampler(1.f, FFloatRange(-0.5f, 0.5f), 1.f, EWeaponKickRecoilAxis::Vertical);
+
+	/** Final kick yaw, driven by the horizontal recoil component */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
+	FWeaponKickAxisSampler Yaw = FWeaponKickAxisSampler(0.f, FFloatRange(-1.f, 1.f), 1.f, EWeaponKickRecoilAxis::Horizontal);
 
 	/** Rate at which whatever the curve left behind is recovered once the kick is over */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
@@ -74,6 +142,9 @@ struct WEAPONANIMPLUGIN_API FWeaponFireKickParams : public FWeaponAnimatorParams
  * animator recovers whatever the curves left behind, so a curve that does not return to zero
  * cannot leave the weapon permanently offset.
  *
+ * Every shot samples the six axis samplers once, so the recoil direction of the shot decides how
+ * much of each authored amplitude is played; the curve table only shapes those sampled targets.
+ *
  * The progressive part of the legacy recoil lives in UWeaponFireAnimator_Gradual; a pose that wants
  * both simply chains both animators.
  */
@@ -86,8 +157,8 @@ public:
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
 	virtual void ResetState() override;
 
-	/** IWeaponFireAnimator */
-	virtual void OnFire() override;
+	/** IWeaponFireAnimator; see FWeaponKickAxisSampler::SampleValue for the direction contract */
+	virtual void OnFire(FVector2D RecoilDirection) override;
 
 protected:
 	UPROPERTY()

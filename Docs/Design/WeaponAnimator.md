@@ -189,11 +189,12 @@ Component.Tick
 | `FWeaponFixedDeltaParams` | `UWeaponAnimator_FixedDelta` | `FTransform Delta`（基座 / 固定偏移） |
 | `FWeaponBobParams` | `UWeaponAnimator_Bob` | `IdleProfile` / `MoveProfile`（`FWeaponBobStruct`） + 三个速率；相位由 `DeltaTime` **积分** |
 | `FWeaponSwayParams` | `UWeaponAnimator_Sway` | `FWeaponSwayStruct Sway` + `SwayInterpolationRate` |
-| `FWeaponFireKickParams` | `UWeaponFireAnimator_Kick` | `FWeaponFireKickStruct Kick` + `KickAnimTime` + `KickCurveTable`（6 自由度曲线表，见下节“曲线采样”）；**单次开火**的 kick |
+| `FWeaponFireKickParams` | `UWeaponFireAnimator_Kick` | `FWeaponFireKickStruct Kick`（6 个自由度各一个 `FWeaponKickAxisSampler`，见下节“Kick 轴采样器”）+ `KickAnimTime` + `KickCurveTable`（6 自由度曲线表，见下节“曲线采样”）；**单次开火**的 kick |
 | `FWeaponFireGradualParams` | `UWeaponFireAnimator_Gradual` | `FWeaponFireGradualStruct Gradual` + `AccumulateTime`；**持续开火**时逐渐位移 / 旋转，不接曲线 |
 | `FWeaponJumpOffsetParams` | `UWeaponJumpAnimator_Offset` | 7 个跳跃参数 |
 | `FWeaponMovementOffsetParams` | `UWeaponAnimator_MovementOffset` | 3 个位移参数 |
 | `FWeaponTiltRollParams` | `UWeaponTiltAnimator_Roll` | `TiltInterpolationRate` / 左右偏移 / `TiltRoll` |
+| `FWeaponBSSpringDamperHandlaggingParams` | `UWeaponAnimator_BSSpringDamperHandlagging` | `Pose`（Pitch / Yaw / Roll 三条轴通道）；每轴用 `Output` + `Amount` 和 `Location` / `Rotation` 偏移表达一个 handlagging 资产，插值参数按 BlendSpace SpringDamper 配置（`Min` / `Max` / `bWrapInput`、`SmoothingTime` / `DampingRatio` / `MaxSpeed`），并用 `FMath::SpringDamperSmoothing` 精确复刻滤波 |
 
 > **命名准则（类 + struct）**：实现了能力接口 / 有细分的 animator 用 `UWeapon<功能族>Animator_<细分>`（`UWeaponFireAnimator_Kick`、`UWeaponFireAnimator_Gradual`、`UWeaponJumpAnimator_Offset`、`UWeaponTiltAnimator_Roll`），对应配置 struct 为 `FWeapon<功能族><细分>Params` / `FWeapon<功能族><细分>Struct`（`FWeaponFireKickParams` / `FWeaponFireKickStruct`、`FWeaponFireGradualParams` / `FWeaponFireGradualStruct`、`FWeaponJumpOffsetParams`、`FWeaponTiltRollParams`）。不带接口的纯每帧 animator（`Bob` / `Sway` / `MovementOffset` / `FixedDelta`）保持扁平命名不改。裸功能族名（`UWeaponFireAnimator` 等）已被 `WeaponAnimatorInterfaces.h` 的 `UINTERFACE` 类占用，所以细分后缀不能省。
 >
@@ -337,7 +338,7 @@ return Output;
 
 | 接口 | 方法 | 实现者 | 说明 |
 | --- | --- | --- | --- |
-| `IWeaponFireAnimator` | `OnFire()` | Kick、Gradual | 每次开火一次 |
+| `IWeaponFireAnimator` | `OnFire(FVector2D RecoilDirection)` | Kick、Gradual | 每次开火一次；方向契约见下 |
 | `IWeaponJumpAnimator` | `OnJumpStart` / `OnJumpMidAir` / `OnJumpEnd` | Jump | 三个调用属于同一个状态机，必须成组 |
 | `IWeaponTiltAnimator` | `OnTiltChanged(int32)` | Tilt | 方向：-1 左 / 0 无 / 1 右 |
 
@@ -348,6 +349,7 @@ return Output;
 - **组件只有「输出一个 Transform」这一条通道**，没有任何副作用通道：镜头震动、力反馈、相机 roll、瞄具对齐全部没有实现，相关的接口也一并删掉了（不做半吊子的接线）。等有设计方案了再加。
 - 因此 Animator 上也不保留「给外部读」的查询 getter（原来的 `GetCurrentRecoilOffset` / `GetCurrentRecoilRotation` / `GetCurrentTiltRoll` 已删）；只留纯状态查询（`GetTiltDirection` / `GetJumpState`）。
 - 新增一个事件族 = 新增一个接口 + 组件加一个缓存数组和一个转发函数；基类和已有 Animator 完全不动。
+- **`RecoilDirection` 的契约**：这一发后座推的方向，在**瞄准平面**内，X = 水平（右为正）、Y = 垂直（上为正）。`UWeaponAnimComponent::Fire` 统一归一化后再分发，所以 animator 只会拿到**单位向量**或**零向量**；零向量（未传 / 传了 NaN）表示“这一发没有方向”，各 animator 按自己配置的幅度原样播放。
 
 ## 基座 Animator：UWeaponAnimator_FixedDelta
 
@@ -372,6 +374,37 @@ NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
 代价是**放弃「跨 Pose 相位同步」**：每个 Pose 的 Bob 实例各跑各的相位。但不同 Pose 的频率本来就不可能同相，Blend 两个不同相位的输出和 Blend 两个同相位的输出没有区别，所以这条承诺本来就没有实际收益。
 
 `BobPhase` 只喂给 `Sin(k * phase + c)`（k = 1 或 2），因此按 `2π × 1024` 回绕是无缝的，同时保住 float 精度。
+
+---
+
+# Kick 轴采样器（`FWeaponKickAxisSampler`）
+
+> **状态：已实现**（`UWeaponFireAnimator_Kick` 每发调用一次）。
+
+Kick 的 6 个自由度各配一个 `FWeaponKickAxisSampler`（`LocationX / LocationY / LocationZ / Roll / Pitch / Yaw`），**每发开火采样一次**，产出该轴这一发的终点值；曲线表只负责把这个终点值随时间整形，所以 `Evaluate` 里不再有任何随机。
+
+| 字段 | 含义 |
+| --- | --- |
+| `BaseValue` | 该轴的基准幅度（位移 cm / 旋转 度） |
+| `RandomizedRange` | 每发采样一次的**加性**随机区间 `[Lower, Upper]`（不是对称 jitter；旧的 `±Jitter/2` 换算成 `(-Jitter/2, +Jitter/2)`） |
+| `RecoilPower` | 后座方向对幅度的缩放强度：`0` = 满幅度、方向只决定符号；`1` = 按方向分量等比缩放；`>1` = 斜向时衰减 |
+| `RecoilAxis` | 该轴跟随方向的哪个分量：`None`（不跟随）/ `Horizontal`（`RecoilDirection.X`）/ `Vertical`（`RecoilDirection.Y`） |
+
+```
+Amplitude = BaseValue + Random(RandomizedRange)
+Weight    = Sign(c) * |c| ^ RecoilPower        // c = 方向在该轴上的分量
+Value     = Amplitude * Weight
+```
+
+- `RecoilAxis == None`，或方向是零向量（这一发没有方向）⇒ `Weight = 1`，各轴保持配置幅度；
+- 方向是单位向量但该轴分量为 0（后座垂直于该轴）⇒ `Value = 0`；
+- 幅度正负由 `BaseValue` 决定：想让某轴**逆着**后座方向走，把 `BaseValue` 配成负数即可，不另设 invert 开关；
+- `Pow` 只吃非负底数、分量为 0 时提前返回 → 不会出现 NaN；
+- 方向由组件统一归一化，animator 只读单位向量（见“事件接口”里的 `RecoilDirection` 契约）。
+
+默认映射：`LocationX → None`（后坐后退与方向无关），`LocationY / Roll / Yaw → Horizontal`，`LocationZ / Pitch → Vertical`。默认值整体等价于旧的 `KickOffset(-1,0,0)` + `KickOffsetJitter(1,1,0.5)`、`KickRotationOffset(Pitch 1)` + `KickRotationOffsetJitter(1,2,1)`。
+
+旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 四个字段已删除；`UWeaponAnimatorBase::JitterVector / JitterRotator` 随之失去唯一使用者，也一并删除（旧组件自带一份，不受影响）。`Content/` 里还没有 `UWeaponAnimDefinition` 资产，没有存量数据要迁移。
 
 ---
 
@@ -445,7 +478,7 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 ## 迁移
 
 - 旧 `RecoilCurve`（`UCurveFloat`，一条曲线驱动 6 轴）已被 `KickCurveTable` 取代：把旧曲线复制进新表的 6 行即等价（每行都是同一条曲线）。
-- 旧 profile 的 `RecoilRotationOffset` / `RecoilRotationOffsetJitter` 是 `FVector`（`X = Pitch`、`Y = Yaw`、`Z = Roll` 的历史打包）。新的 `FWeaponFireKickStruct` **直接用 `FRotator`**（`KickRotationOffset` / `KickRotationOffsetJitter`），Kick animator 不再需要拆包；旧 `FWeaponRecoilStruct` 保持 `FVector` 不变（旧组件专用）。
+- 旧 profile 的 `RecoilRotationOffset` / `RecoilRotationOffsetJitter` 是 `FVector`（`X = Pitch`、`Y = Yaw`、`Z = Roll` 的历史打包）。新的 `FWeaponFireKickStruct` **每个自由度一个采样器**（`Roll` / `Pitch` / `Yaw` 各一个），不再有旋转打包；旧 `FWeaponRecoilStruct` 保持 `FVector` 不变（旧组件专用）。
 - 目前 `Content/` 里还没有 `UWeaponAnimDefinition` 资产 → **没有存量数据需要迁移**。
 
 ---

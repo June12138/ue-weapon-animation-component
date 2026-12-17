@@ -104,12 +104,6 @@ protected:
 	 */
 	static float ComputeInterpAlpha(float DeltaTime, float Rate);
 
-	/** Random offset in the range [Value - Jitter/2, Value + Jitter/2] per axis */
-	static FVector JitterVector(const FVector& Value, const FVector& Jitter);
-
-	/** Random rotation in the range [Value - Jitter/2, Value + Jitter/2] per axis */
-	static FRotator JitterRotator(const FRotator& Value, const FRotator& Jitter);
-
 	/** Local transform for this frame, written by subclasses in Evaluate. Must stay rigid (Scale == 1) */
 	FTransform Output = FTransform::Identity;
 };

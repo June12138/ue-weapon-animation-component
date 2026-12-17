@@ -170,22 +170,6 @@ float UWeaponAnimatorBase::ComputeInterpAlpha(float DeltaTime, float Rate)
 	return 1.f - FMath::Square(1.f - Alpha);
 }
 
-FVector UWeaponAnimatorBase::JitterVector(const FVector& Value, const FVector& Jitter)
-{
-	return FVector(
-		FMath::RandRange(Value.X - Jitter.X * 0.5f, Value.X + Jitter.X * 0.5f),
-		FMath::RandRange(Value.Y - Jitter.Y * 0.5f, Value.Y + Jitter.Y * 0.5f),
-		FMath::RandRange(Value.Z - Jitter.Z * 0.5f, Value.Z + Jitter.Z * 0.5f));
-}
-
-FRotator UWeaponAnimatorBase::JitterRotator(const FRotator& Value, const FRotator& Jitter)
-{
-	return FRotator(
-		FMath::RandRange(Value.Pitch - Jitter.Pitch * 0.5f, Value.Pitch + Jitter.Pitch * 0.5f),
-		FMath::RandRange(Value.Yaw - Jitter.Yaw * 0.5f, Value.Yaw + Jitter.Yaw * 0.5f),
-		FMath::RandRange(Value.Roll - Jitter.Roll * 0.5f, Value.Roll + Jitter.Roll * 0.5f));
-}
-
 FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	// The animator only produces its own local transform. The pivot correction around the
