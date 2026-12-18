@@ -736,7 +736,7 @@ protected:
 
 ## 4.7 值驱动器（ValueDriver）
 
-> **状态：设计已定，尚未实现。** 先落地 driver，再逐个 animator 替换。
+> **状态：已实现**（`Public/Animators/WeaponValueDriver.h` + `.cpp`）。首个接入者是 `UWeaponFireAnimator_Kick` 的恢复分支（`FWeaponFireKickStruct::RecoverDrive`）。
 
 ### 4.7.1 现状与动机
 
@@ -777,7 +777,7 @@ protected:
 
 ```cpp
 const UScriptStruct* Struct = Params.GetScriptStruct();
-if (Struct == FWeaponDriveLegacyEaseOutParams::StaticStruct())      { /* InterpEaseOut 或显式 Square */ }
+if (Struct == FWeaponDriveLegacyEaseOutParams::StaticStruct())      { /* 显式 Square + Lerp */ }
 else if (Struct == FWeaponDriveInterpParams::StaticStruct())        { /* FInterpTo / VInterpTo / RInterpTo */ }
 else if (Struct == FWeaponDriveSpringParams::StaticStruct())        { /* SpringDamperSmoothing，逐通道 */ }
 else { /* 空 / 未知类型：返回 Current，状态不动 */ }
@@ -786,10 +786,12 @@ else { /* 空 / 未知类型：返回 Current，状态不动 */ }
 模式 = params 类型 ⇒ 编辑器里是 struct 类型下拉，非法组合不可表示；`GetPtr<T>()` 每次调用一次指针比较 + 一个分支，量级可忽略。
 - **参数每调用传**（不缓存）：将来“每帧在两套参数间插值”的做法可以直接用。
 - **默认值归属**：animator params 构造函数 `InitializeAs<具体类型>()`，字段默认值写在各自 struct 的成员初始化器里。
+- **通道顺序与读写**：位移 X / Y / Z；旋转 **Pitch / Yaw / Roll**（`FRotator` 构造参数顺序）。`SetChannels` 覆盖值并清零速度（值不是弹簧积分出来的，比如 Kick 的曲线整形值）；`GetVector` / `GetRotator` 读回。
 
 ### 4.7.4 语义与降级
 
 - **边界必须逐位保留**（见设计文档“边界语义”表）：`dt ≤ 0` 时三种模式都不跳目标（LegacyEaseOut / InterpTo ⇒ Current，SpringDamper ⇒ 值与速度都不变）；`Rate <= 0` 时 InterpTo 跳 **Target**；旋转在 InterpTo 模式下必须走 `RInterpTo`（delta / 结果都 normalize），在 LegacyEaseOut 下是逐分量 Lerp。
+- **LegacyEaseOut 用显式 `1 - Square(1 - Alpha)`**（不用 `FMath::InterpEaseOut` 的 `Pow`），公式由 `FWeaponValueDriver::ComputeLegacyAlpha` 独占，基类 `ComputeInterpAlpha` 转发到它。
 - **空 / 未知 params**（`GetScriptStruct() == nullptr` 或不认识）：返回 Current、状态不动（策划配置错误，不静默降级到别的模式）。
 - **弹簧状态**：一阶模式不读 `Velocity`，并把它清零（避免切回弹簧模式时带着陈旧速度）。
 - **clamp / wrap / MaxSpeed / 首次初始化**：调用方逻辑，不进 driver。
@@ -800,10 +802,10 @@ Handlagging / BSSpringDamper（逐位复刻引擎与 BS 资产行为）、Kick �
 
 ### 4.7.6 迁移顺序与验证
 
-1. 落地 driver + 三个 params struct；`UWeaponAnimatorBase::ComputeInterpAlpha` 改成一行转发（公式单一归属），**不动任何 animator**。
-2. 逐个替换：Kick 恢复分支 → Gradual（构建 + 恢复）→ Tilt → Jump → Bob → Sway → MovementOffset；每个把 `float XxxRate` 换成 `TInstancedStruct<FWeaponDriveParamsBase>`，默认填回现有 rate 与现有模式，删旧字段。
+1. ✅ 已完成：落地 driver + 三个 params struct；`UWeaponAnimatorBase::ComputeInterpAlpha` 改成一行转发（公式单一归属）。
+2. 逐个替换：**Kick 恢复分支 ✅**（`KickRecoverRate` → `FWeaponFireKickStruct::RecoverDrive`，状态换成 `FWeaponDriveChannel[3]` ×2）→ Gradual（构建 + 恢复）→ Tilt → Jump → Bob → Sway → MovementOffset；每个把 `float XxxRate` 换成 `TInstancedStruct<FWeaponDriveParamsBase>`，默认填回现有 rate 与现有模式，删旧字段。
 3. 全部迁完后删基类 `ComputeInterpAlpha`。
-4. 验证（无需引擎场景）：三种模式分别与现有公式逐位对比，覆盖 `dt = 0`、距离极小、`Rate <= 0`、旋转 normalize 四类边界；`InterpEaseOut` 的 `Pow(x, 2)` 与 `Square(x)` 是否逐位一致要单独确认，不一致就保留显式 `Square`。
+4. 验证（无需引擎场景）：三种模式分别与现有公式逐位对比，覆盖 `dt = 0`、距离极小、`Rate <= 0`、旋转 normalize 四类边界。
 
 ---
 
@@ -943,7 +945,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | Animator | 对应旧实现 | 驱动 | 备注 |
 | --- | --- | --- | --- |
 | `UWeaponAnimator_FixedDelta` | `BaseStates` | 静态 | 放数组首位即基座 |
-| `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复速率独立成 `KickRecoverRate` |
+| `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7 |
 | `UWeaponFireAnimator_Gradual` | `UpdateRecoil`（渐进部分） | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
 | `UWeaponAnimator_Bob` | `UpdateBob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
 | `UWeaponAnimator_Sway` | `UpdateSway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp。**已修**：输入是角速度（度/秒），幅度不再随帧率变化 |
@@ -1047,7 +1049,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | 过渡打断时的跳变 | 已修 | Blend 源改为 `SetTargetPose` 冻结的输出快照，中途再切换从屏幕当前画面继续 |
 | 输入坐标系 | 已修 | `InputVector` 转 aim 空间；`ControlRotationDelta` 除以 `DeltaTime` 换成角速度 |
 | Bob 相位噪声 | 已修 | 相位改为 `DeltaTime` 积分，不再用 `Time × Frequency` |
-| Kick 无恢复 | 已修 | kick 结束后显式恢复曲线残留值（`KickRecoverRate`） |
+| Kick 无恢复 | 已修 | kick 结束后显式恢复曲线残留值（`FWeaponFireKickStruct::RecoverDrive` → `FWeaponValueDriver`，见 §4.7） |
 | 渐进偏移被曲线 gate | 已修 | 改为「每发后累积 `AccumulateTime`」，与 kick 曲线解耦 |
 | Kick / Gradual 拆分 | 已改 | 原 `UWeaponAnimator_Recoil` 拆成 `UWeaponFireAnimator_Kick`（单次开火）+ `UWeaponFireAnimator_Gradual`（持续开火）；两者都实现 `IWeaponFireAnimator`，Pose 里同时挂即可；合成从「相加」变成「链式相乘」（二阶差异） |
 | 换枪丢 Pose / 状态 | 已修 | `LoadAnimDefinition` 按名字保留当前 Pose；`ResetAnimatorStates()` 只清状态 |

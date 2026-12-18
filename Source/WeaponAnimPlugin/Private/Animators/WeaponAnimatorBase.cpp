@@ -3,6 +3,7 @@
 
 #include "Animators/WeaponAnimatorBase.h"
 #include "Animators/WeaponAnimEvalSpec.h"
+#include "Animators/WeaponValueDriver.h"
 #include "Config/WeaponAnimatorParams.h"
 #include "Curves/RichCurve.h"
 #include "Engine/CurveTable.h"
@@ -167,8 +168,9 @@ void UWeaponAnimatorBase::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>
 
 float UWeaponAnimatorBase::ComputeInterpAlpha(float DeltaTime, float Rate)
 {
-	const float Alpha = FMath::Clamp(DeltaTime * Rate, 0.f, 1.f);
-	return 1.f - FMath::Square(1.f - Alpha);
+	// The formula has a single owner (FWeaponValueDriver); this entry point stays until every
+	// animator drives through the driver instead.
+	return FWeaponValueDriver::ComputeLegacyAlpha(DeltaTime, Rate);
 }
 
 FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)

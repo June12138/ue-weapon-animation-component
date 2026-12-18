@@ -12,8 +12,10 @@ FWeaponFireKickParams::FWeaponFireKickParams()
 	// 1:1 association, read back by the component when it builds the animator
 	AssociatedAnimatorClass = UWeaponFireAnimator_Kick::StaticClass();
 
-	// The profile defaults live in FWeaponFireKickStruct's member initializers, so every field has
-	// exactly one owner.
+	// The recover driver type is picked here, exactly like the animator class above; the rate keeps
+	// the default of the params struct it selects. The rest of the profile defaults live in
+	// FWeaponFireKickStruct's member initializers, so every field has exactly one owner.
+	Kick.RecoverDrive.InitializeAs<FWeaponDriveLegacyEaseOutParams>();
 }
 
 void UWeaponFireAnimator_Kick::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
@@ -117,8 +119,9 @@ FTransform UWeaponFireAnimator_Kick::Evaluate(const FWeaponAnimEvalSpec& Spec)
 		// amplitudes and the sampled curves scale them per axis.
 		const FTransform Shaped = SampleCurveTransform(Params.KickCurveTable, NormalizedTime, KickTarget, KickRotationTarget, /*bIsNormalized*/ true);
 
-		CurrentKickOffset = Shaped.GetLocation();
-		CurrentKickRotation = Shaped.GetRotation().Rotator();
+		// The shaped value comes from the curve, not from a spring, so it overwrites the channels
+		FWeaponValueDriver::SetChannels(LocationChannels, Shaped.GetLocation());
+		FWeaponValueDriver::SetChannels(RotationChannels, Shaped.GetRotation().Rotator());
 
 		if (CurrentKickTime >= Params.KickAnimTime)
 		{
@@ -130,12 +133,14 @@ FTransform UWeaponFireAnimator_Kick::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	{
 		// The kick has no explicit end state, so recover whatever the curve left behind. A curve
 		// that already returns to zero makes this a no-op.
-		const float RecoverAlpha = ComputeInterpAlpha(DeltaTime, Params.Kick.KickRecoverRate);
-		CurrentKickOffset = FMath::Lerp(CurrentKickOffset, FVector::ZeroVector, RecoverAlpha);
-		CurrentKickRotation = FMath::Lerp(CurrentKickRotation, FRotator::ZeroRotator, RecoverAlpha);
+		FWeaponValueDriver::Drive(LocationChannels, FVector::ZeroVector, DeltaTime, Params.Kick.RecoverDrive);
+		FWeaponValueDriver::Drive(RotationChannels, FRotator::ZeroRotator, DeltaTime, Params.Kick.RecoverDrive);
 	}
 
-	Output = FTransform(CurrentKickRotation, CurrentKickOffset, FVector::OneVector);
+	const FVector CurrentOffset = FWeaponValueDriver::GetVector(LocationChannels);
+	const FRotator CurrentRotation = FWeaponValueDriver::GetRotator(RotationChannels);
+
+	Output = FTransform(CurrentRotation, CurrentOffset, FVector::OneVector);
 
 	return Super::Evaluate(Spec);
 }
@@ -146,8 +151,8 @@ void UWeaponFireAnimator_Kick::ResetState()
 
 	KickTarget = FVector::ZeroVector;
 	KickRotationTarget = FRotator::ZeroRotator;
-	CurrentKickOffset = FVector::ZeroVector;
-	CurrentKickRotation = FRotator::ZeroRotator;
+	FWeaponValueDriver::SetChannels(LocationChannels, FVector::ZeroVector);
+	FWeaponValueDriver::SetChannels(RotationChannels, FRotator::ZeroRotator);
 	CurrentKickTime = 0.f;
 	bIsPlayingKick = false;
 }

@@ -488,7 +488,7 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 
 # 值驱动器（ValueDriver）
 
-> **状态：设计已定，尚未实现。** 先落地 driver，再逐个 animator 替换（见“迁移顺序”）。
+> **状态：已实现**（`Public/Animators/WeaponValueDriver.h` + `.cpp`）。首个接入者是 `UWeaponFireAnimator_Kick` 的恢复分支；其余 animator 按“迁移顺序”逐个替换。
 
 ## 动机
 
@@ -570,14 +570,25 @@ struct FWeaponDriveChannel
 
 struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 {
+    /** legacy alpha 的唯一归属；基类 ComputeInterpAlpha 转发到这里 */
+    static float ComputeLegacyAlpha(float DeltaTime, float Rate);
+
     static float    Drive(FWeaponDriveChannel& Channel, float Target, float DeltaTime,
                           const TInstancedStruct<FWeaponDriveParamsBase>& Params);
     static FVector  Drive(FWeaponDriveChannel (&Channels)[3], const FVector& Target, float DeltaTime,
                           const TInstancedStruct<FWeaponDriveParamsBase>& Params);
     static FRotator Drive(FWeaponDriveChannel (&Channels)[3], const FRotator& Target, float DeltaTime,
                           const TInstancedStruct<FWeaponDriveParamsBase>& Params);
+
+    /** 覆盖通道并清零速度（这个值不是弹簧积分出来的） */
+    static void SetChannels(FWeaponDriveChannel (&Channels)[3], const FVector& Value);
+    static void SetChannels(FWeaponDriveChannel (&Channels)[3], const FRotator& Value);
+    static FVector  GetVector(const FWeaponDriveChannel (&Channels)[3]);
+    static FRotator GetRotator(const FWeaponDriveChannel (&Channels)[3]);
 };
 ```
+
+- **通道顺序**：位移是 X / Y / Z；旋转是 **Pitch / Yaw / Roll**（`FRotator` 构造参数顺序）。
 
 - **分发按 `Params.GetScriptStruct()` 指针比较**（不另设 Mode 枚举 / 函数指针）：模式 = params 类型，编辑器里是一个 struct 类型下拉，“Mode 说弹簧、字段却是 Rate”这种非法组合不可表示；空 / 未知类型 ⇒ **返回 Current（状态不动）**。
 - **统一入口**：所有模式都走 `Drive`，弹簧要的速度就在 `FWeaponDriveChannel` 里，不存在“配了弹簧但没传速度”的调用形状错误。
@@ -593,7 +604,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | InterpTo（rotator） | 显式 `dt == 0` ⇒ **Current** | `Current == Target` ⇒ Current；delta 近似 0 ⇒ Target | 跳 Target | delta `GetNormalized()`、结果 `GetNormalized()` |
 | SpringDamper | 内部 `dt <= 0` 直接 return（值与速度都不变） | 照常积分 | — | 按三个标量通道处理 |
 
-> LegacyEaseOut 用 `FMath::InterpEaseOut` 时，它内部是 `Pow(1 - Alpha, 2)`，而现状是 `Square(1 - Alpha)`；落地前做一次数值确认，若不是逐位一致就保留显式 `Square`（行为优先于“用现成 API”）。
+> LegacyEaseOut **实现为显式 `1 - Square(1 - Alpha)`**（不是 `FMath::InterpEaseOut`，后者内部走 `Pow(1 - Alpha, 2)`，不保证与 `Square` 逐位一致）；行为优先于“用现成 API”，公式由 `FWeaponValueDriver::ComputeLegacyAlpha` 独占。
 
 ## 不纳入范围
 

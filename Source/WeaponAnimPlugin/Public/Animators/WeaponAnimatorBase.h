@@ -114,6 +114,9 @@ protected:
 	 * Not frame-rate independent in the strict sense: compounding it once per frame approximates
 	 * exp(-2 * Rate * t) while dt * Rate stays small, and it snaps straight to 1 once dt * Rate
 	 * reaches 1. It is kept as-is so the legacy tuning carries over unchanged.
+	 *
+	 * Forwards to FWeaponValueDriver::ComputeLegacyAlpha, which owns the formula; animators that
+	 * move to the driver should call the driver directly.
 	 */
 	static float ComputeInterpAlpha(float DeltaTime, float Rate);
 

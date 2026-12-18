@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "Math/Range.h"
+#include "Animators/WeaponValueDriver.h"
 #include "WeaponAnimatorBase.h"
 #include "Animators/WeaponAnimatorInterfaces.h"
 #include "WeaponFireAnimator_Kick.generated.h"
@@ -117,9 +118,14 @@ struct WEAPONANIMPLUGIN_API FWeaponFireKickStruct
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
 	FWeaponKickAxisSampler Yaw = FWeaponKickAxisSampler(0.f, FFloatRange(-1.f, 1.f), 1.f, EWeaponKickRecoilAxis::Horizontal);
 
-	/** Rate at which whatever the curve left behind is recovered once the kick is over */
+	/**
+	 * How whatever the curve left behind is driven back to zero once the kick is over.
+	 *
+	 * The params type selects the integrator (see FWeaponValueDriver); the type is filled in by
+	 * FWeaponFireKickParams, the rate keeps the default of the params struct it selects.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
-	float KickRecoverRate = 5.f;
+	TInstancedStruct<FWeaponDriveParamsBase> RecoverDrive;
 };
 
 /** Kick animator params: the kick profile plus its timing / curve */
@@ -163,6 +169,9 @@ struct WEAPONANIMPLUGIN_API FWeaponFireKickParams : public FWeaponAnimatorParams
  * Every shot samples the six axis samplers once, so the recoil direction of the shot decides how
  * much of each authored amplitude is played; the curve table only shapes those sampled targets.
  *
+ * Once the kick is over, the residual offset / rotation is driven back to zero by
+ * FWeaponValueDriver with the params in FWeaponFireKickStruct::RecoverDrive.
+ *
  * The progressive part of the legacy recoil lives in UWeaponFireAnimator_Gradual; a pose that wants
  * both simply chains both animators.
  */
@@ -184,8 +193,12 @@ protected:
 
 	FVector KickTarget = FVector::ZeroVector;
 	FRotator KickRotationTarget = FRotator::ZeroRotator;
-	FVector CurrentKickOffset = FVector::ZeroVector;
-	FRotator CurrentKickRotation = FRotator::ZeroRotator;
+
+	/** Current offset: one channel per axis (X / Y / Z) */
+	FWeaponDriveChannel LocationChannels[3];
+	/** Current rotation: one channel per axis (Pitch / Yaw / Roll) */
+	FWeaponDriveChannel RotationChannels[3];
+
 	float CurrentKickTime = 0.f;
 	bool bIsPlayingKick = false;
 
