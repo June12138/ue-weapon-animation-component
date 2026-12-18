@@ -27,9 +27,21 @@ enum class EWeaponKickRecoilAxis : uint8
 /**
  * Final value of one kick axis for a single shot.
  *
- * The amplitude is BaseValue plus a random delta sampled once per shot, and the recoil direction
+ * The amplitude is BaseValue plus a random delta sampled once per shot, and the recoil vector
  * then decides how much of that amplitude the axis really gets. The kick curve table only shapes
  * the sampled value over time, so one axis contributes exactly one number per shot.
+ *
+ * Sampling, where c is what RecoilAxis reads out of RecoilDirection:
+ *
+ *   c         = RecoilDirection.X         (Horizontal)
+ *             = RecoilDirection.Y         (Vertical)
+ *             = RecoilDirection.Size()    (Length)
+ *   Amplitude = BaseValue + Random in [RandomizedRange.Lower, RandomizedRange.Upper]
+ *   Value     = Amplitude                                        if RecoilAxis == None
+ *             = 0                                                if c == 0
+ *             = Amplitude * Sign(c) * |c| ^ RecoilPower          otherwise
+ *
+ * Sign(c) only flips the amplitude for Horizontal / Vertical; Length is never negative.
  */
 USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponKickAxisSampler
@@ -61,7 +73,8 @@ struct WEAPONANIMPLUGIN_API FWeaponKickAxisSampler
 	EWeaponKickRecoilAxis RecoilAxis = EWeaponKickRecoilAxis::None;
 
 	/**
-	 * Value of this axis for one shot. Call it once per shot, never per frame.
+	 * Value of this axis for one shot; the struct comment holds the full formula. Call it once per
+	 * shot, never per frame.
 	 *
 	 * RecoilDirection is the recoil of the shot in the aim plane (X = horizontal, Y = vertical),
 	 * forwarded by UWeaponAnimComponent::Fire without normalization, so its length carries the
