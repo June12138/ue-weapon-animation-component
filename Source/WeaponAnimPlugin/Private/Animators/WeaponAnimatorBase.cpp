@@ -172,6 +172,15 @@ float UWeaponAnimatorBase::ComputeInterpAlpha(float DeltaTime, float Rate)
 
 FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
+	// A muted layer has already run at this point (its state keeps integrating and its events keep
+	// arriving), so only its contribution is dropped: identity is a no-op for the chain and for the
+	// pivot math of the component.
+	if (!bActive)
+	{
+		Output = FTransform::Identity;
+		return Output;
+	}
+
 	// The animator only produces its own local transform. The pivot correction around the
 	// anchor is applied by the component while it chains the pose (see EvaluatePose), because
 	// the pivot of a layer depends on the outer chain and therefore cannot be resolved here.

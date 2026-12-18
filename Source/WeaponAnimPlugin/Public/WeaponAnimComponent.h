@@ -97,9 +97,9 @@ public:
 	// --- gameplay events, broadcast to every animator of every pose ---
 	/**
 	 * One shot.
-	 * @param RecoilDirection direction the shot kicks towards in the aim plane (X = horizontal,
-	 *        Y = vertical); it is normalized before the animators see it, and a zero vector means
-	 *        the shot has no direction
+	 * @param RecoilDirection recoil of the shot in the aim plane (X = horizontal, Y = vertical).
+	 *        It is forwarded to the animators as it is, so its length carries the strength of the
+	 *        recoil; a zero vector means the shot has no recoil
 	 */
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Events")
 	void Fire(FVector2D RecoilDirection);

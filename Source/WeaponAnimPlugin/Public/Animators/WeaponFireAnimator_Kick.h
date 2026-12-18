@@ -10,16 +10,18 @@
 
 class UCurveTable;
 
-/** Which component of the recoil direction drives one kick axis */
+/** What the recoil vector contributes to one kick axis */
 UENUM(BlueprintType)
 enum class EWeaponKickRecoilAxis : uint8
 {
-	/** The axis ignores the recoil direction */
+	/** The axis ignores the recoil vector */
 	None,
 	/** RecoilDirection.X */
 	Horizontal,
 	/** RecoilDirection.Y */
-	Vertical
+	Vertical,
+	/** RecoilDirection.Size(): the strength of the recoil, never negative */
+	Length
 };
 
 /**
@@ -47,24 +49,27 @@ struct WEAPONANIMPLUGIN_API FWeaponKickAxisSampler
 	FFloatRange RandomizedRange = FFloatRange(0.f, 0.f);
 
 	/**
-	 * How strongly the recoil direction scales the amplitude: 0 keeps the full amplitude and only
-	 * lets the direction flip its sign, 1 scales it with the direction component, above 1 damps
-	 * the axis on oblique directions.
+	 * How strongly the recoil vector scales the amplitude: 0 keeps the full amplitude and only
+	 * lets the vector flip its sign, 1 scales it with the sampled value, above 1 damps the axis
+	 * on oblique / weak recoils.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick|Recoil")
 	float RecoilPower = 1.f;
 
-	/** Which component of the recoil direction drives this axis */
+	/** What the recoil vector contributes to this axis */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick|Recoil")
 	EWeaponKickRecoilAxis RecoilAxis = EWeaponKickRecoilAxis::None;
 
 	/**
 	 * Value of this axis for one shot. Call it once per shot, never per frame.
 	 *
-	 * RecoilDirection is the unit direction of the recoil in the aim plane (X = horizontal,
-	 * Y = vertical), or the zero vector when the shot has no direction. A zero vector keeps the
-	 * full amplitude on every axis; a real direction with no component along this axis zeroes it.
-	 * The sign of BaseValue decides whether the axis follows or opposes the recoil direction.
+	 * RecoilDirection is the recoil of the shot in the aim plane (X = horizontal, Y = vertical),
+	 * forwarded by UWeaponAnimComponent::Fire without normalization, so its length carries the
+	 * strength of the recoil. An axis that reads the vector contributes nothing when its sampled
+	 * value is zero (a recoil perpendicular to it, or no recoil at all for Length), so the zero
+	 * vector means "this shot has no recoil"; only RecoilAxis == None keeps the authored amplitude
+	 * whatever the vector is. The sign of BaseValue decides whether the axis follows or opposes
+	 * the recoil direction.
 	 */
 	float SampleValue(const FVector2D& RecoilDirection) const;
 };

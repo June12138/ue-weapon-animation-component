@@ -391,6 +391,7 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | AnchorName | `FName` | 引用的预设锚点名（资产侧 `UWeaponAnimDefinition::Anchors`）；`Init` 时从 params 读入。**Animator 自己不用**，由组件读取以解析该层支点 |
+| bActive | `bool` | 默认 `true`。`false` = 静音：子类照常求值（状态继续积分、事件照收），基类丢掉贡献返回 identity |
 | Output | `FTransform` | 输出：本帧贡献。子类写**未矫正**的位移/旋转，基类 `Evaluate` 只强制 Scale = 1 后原样返回 |
 
 > `LocationOffset` / `RotationOffset` **不在基类上**：位移/旋转配置由每个派生 params struct 持有，基类只负责强制 Scale = 1。
@@ -414,6 +415,7 @@ return Output;
 - 每个效果可引用不同锚点 ⇒ 「后坐绕肩 / Sway 绕握把 / ADS 绕瞄具」可并存。
 - 子类 override 写完 `Output` 后**仍然必须**在末尾 `Super::Evaluate(Spec)`（基类在那里强制 Scale = 1）；漏调会把缩放带进链式乘法。
 - `Scale3D` 统一强制为 1（刚性变换）：组件要对 `Outer` 做 `InverseTransformPosition`，非刚体变换会让支点解析失效。
+- **`bActive == false` = 静音**：基类 `Evaluate` 在收尾处把 `Output` 置 identity 并返回，子类照常跑完（状态继续积分、事件照收），组件侧不需要任何分支 —— identity 在链式合成与支点数学里是 no-op（`Pivot = AnchorInLayerSpace - 0`、`Location = 0 + Pivot − Q·Pivot = 0`）。定位是**临时关掉某个效果**，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。
 
 #### 接口
 
@@ -471,7 +473,7 @@ class UWeaponFireAnimator_Kick : public UWeaponAnimatorBase, public IWeaponFireA
 };
 ```
 
-**`RecoilDirection` 契约**：这一发后座推的方向，在瞄准平面内，X = 水平（右为正）、Y = 垂直（上为正）。组件在 `Fire` 里统一归一化，animator 只会拿到**单位向量**或**零向量**；零向量（未传 / 传了 NaN）= “这一发没有方向”，各 animator 按自己配置的幅度原样播放。Gradual 不使用这个参数。
+**`RecoilDirection` 契约**：这一发后座在瞄准平面内的向量，X = 水平（右为正）、Y = 垂直（上为正）。组件在 `Fire` 里**原样转发、不归一化**（归一化会把强度丢掉，sampler 的 `Length` 选项就没意义了），长度 = 这一发后座的强度；零向量（未传 / 传了 NaN）= “这一发没有后座”，读向量的轴全部为 0，只有 `RecoilAxis == None` 的轴保持配置幅度。Gradual 不使用这个参数。
 
 规则：
 
@@ -585,10 +587,9 @@ void UWeaponAnimComponent::RebuildAnimatorCaches()
 void UWeaponAnimComponent::Fire(FVector2D RecoilDirection)
 {
     if (!EnsureInitialized(TEXT("Fire"))) { return; }   // BeginPlay 之前：Warning 一次并丢弃
-    // 零 / NaN 输入保持为零向量，animator 读作“这一发没有方向”
-    const bool bHasDirection = !RecoilDirection.ContainsNaN() && RecoilDirection.SizeSquared() > KINDA_SMALL_NUMBER;
-    const FVector2D Direction = bHasDirection ? RecoilDirection.GetSafeNormal() : FVector2D::ZeroVector;
-    for (IWeaponFireAnimator* Animator : FireAnimators) { Animator->OnFire(Direction); }
+    // 原样转发（不归一化）：长度 = 后座强度，animator 可读单轴分量或整体长度；NaN 转零向量（= 这一发没有后座）
+    const FVector2D Recoil = RecoilDirection.ContainsNaN() ? FVector2D::ZeroVector : RecoilDirection;
+    for (IWeaponFireAnimator* Animator : FireAnimators) { Animator->OnFire(Recoil); }
 }
 ```
 
@@ -861,7 +862,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | Animator | 对应旧实现 | 驱动 | 备注 |
 | --- | --- | --- | --- |
 | `UWeaponAnimator_FixedDelta` | `BaseStates` | 静态 | 放数组首位即基座 |
-| `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座方向响应，见设计文档“Kick 轴采样器”），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复速率独立成 `KickRecoverRate` |
+| `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复速率独立成 `KickRecoverRate` |
 | `UWeaponFireAnimator_Gradual` | `UpdateRecoil`（渐进部分） | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
 | `UWeaponAnimator_Bob` | `UpdateBob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
 | `UWeaponAnimator_Sway` | `UpdateSway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp。**已修**：输入是角速度（度/秒），幅度不再随帧率变化 |

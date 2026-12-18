@@ -41,10 +41,10 @@ public:
 	/**
 	 * Called once per shot; animators without fire behavior simply do not implement this.
 	 *
-	 * RecoilDirection is the direction the shot kicks towards, in the aim plane: X = horizontal
-	 * (right is positive), Y = vertical (up is positive). UWeaponAnimComponent::Fire normalizes it
-	 * before dispatching, so an animator always receives a unit vector or the zero vector; the zero
-	 * vector means the shot has no direction and every animator plays its authored amplitudes.
+	 * RecoilDirection is the recoil of the shot in the aim plane: X = horizontal (right is
+	 * positive), Y = vertical (up is positive). UWeaponAnimComponent::Fire forwards it without
+	 * normalization, so an animator may read a single component or the length of the whole vector
+	 * (the strength of the recoil). The zero vector means the shot has no recoil.
 	 */
 	virtual void OnFire(FVector2D RecoilDirection) = 0;
 };

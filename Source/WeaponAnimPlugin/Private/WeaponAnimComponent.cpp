@@ -529,14 +529,15 @@ void UWeaponAnimComponent::Fire(FVector2D RecoilDirection)
 {
 	if (!EnsureInitialized(TEXT("Fire"))) { return; }
 
-	// The animators read the direction as a unit vector. An unusable direction (zero, NaN) stays
-	// zero, which every fire animator reads as "this shot has no direction".
-	const bool bHasDirection = !RecoilDirection.ContainsNaN() && RecoilDirection.SizeSquared() > KINDA_SMALL_NUMBER;
-	const FVector2D Direction = bHasDirection ? RecoilDirection.GetSafeNormal() : FVector2D::ZeroVector;
+	// The vector is forwarded as it is: an animator may read a single component or the whole
+	// length, so normalizing here would throw the strength of the recoil away. A non-finite
+	// vector cannot be sampled at all, so it is forwarded as the zero vector, which every fire
+	// animator reads as "this shot has no recoil".
+	const FVector2D Recoil = RecoilDirection.ContainsNaN() ? FVector2D::ZeroVector : RecoilDirection;
 
 	for (IWeaponFireAnimator* Animator : FireAnimators)
 	{
-		Animator->OnFire(Direction);
+		Animator->OnFire(Recoil);
 	}
 }
 

@@ -28,6 +28,9 @@ class UCurveTable;
  * capability interface instead (see WeaponAnimatorInterfaces.h), so this base stays limited to
  * what every animator actually shares: evaluation and the transform it produces.
  *
+ * A muted animator (bActive == false) is still evaluated and still receives its events; it just
+ * contributes nothing to the pose.
+ *
  * Not EditInlineNew / DefaultToInstanced: animators are created with NewObject and held in a
  * plain TArray<TObjectPtr<>>, they are never inlined into a property.
  */
@@ -74,6 +77,16 @@ protected:
 	 * while it chains the pose; the animator itself never uses it.
 	 */
 	FName AnchorName;
+
+	/**
+	 * False mutes this layer: the subclass still runs every frame (its state keeps integrating and
+	 * its events keep arriving) but the base drops the contribution and returns identity.
+	 *
+	 * Meant for switching an effect off for a while, not for runtime toggling: ResetState leaves it
+	 * alone, and a layer that is switched back on continues from the state it kept integrating, so
+	 * nothing pops and no stale kick is replayed.
+	 */
+	bool bActive = true;
 
 	/**
 	 * Samples the six degree-of-freedom curves of a curve table and returns the shaped transform.

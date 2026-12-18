@@ -208,7 +208,7 @@ Component.Tick
 
 | 归属 | 负责内容 |
 | --- | --- |
-| `UWeaponAnimatorBase` | **只产出自己这一层的原始变换** `(Q_i, L_i)`（子类写 `Output`，基类只强制 Scale = 1）。不读锚点、不做任何支点数学 |
+| `UWeaponAnimatorBase` | **只产出自己这一层的原始变换** `(Q_i, L_i)`（子类写 `Output`，基类只强制 Scale = 1；`bActive == false` 时返回 identity）。不读锚点、不做任何支点数学 |
 | 组件 `EvaluatePose(int32)` | **链式串接 + 支点解析**：按数组顺序（外→内）逐层把锚点解析到当前 Animator 的输入空间并施加支点矫正，`Outer = T_i * Outer`；不做 `Σ` / `Π` 加法 |
 
 - 支点数学**全局只有组件一处实现**，顺序天然正确；Animator 是纯函数 `(params, spec, state) → (Q, L)`，可单测、可复用。
@@ -332,6 +332,8 @@ return Output;
 
 > **基类不声明任何事件函数**。需要响应事件的 Animator 实现下节的能力接口。基类的职责只有“求值并输出一份变换”。
 
+> **`bActive`（默认 `true`）= 静音开关**：关掉后基类 `Evaluate` 仍然照常跑（子类状态继续积分、事件照收），只是把贡献丢掉、返回 identity。identity 在链式合成与支点数学里天然是 no-op（`Pivot = AnchorInLayerSpace - 0`、`Location = 0 + Pivot - Q·Pivot = 0`），所以组件不需要任何分支。它是**临时关掉某个效果**用的，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。
+
 ## 事件接口（能力接口）
 
 事件不放在基类，而是按“能力族”拆成纯 C++ 接口（`Animators/WeaponAnimatorInterfaces.h`），一个 Animator 可以同时实现多个。
@@ -349,7 +351,7 @@ return Output;
 - **组件只有「输出一个 Transform」这一条通道**，没有任何副作用通道：镜头震动、力反馈、相机 roll、瞄具对齐全部没有实现，相关的接口也一并删掉了（不做半吊子的接线）。等有设计方案了再加。
 - 因此 Animator 上也不保留「给外部读」的查询 getter（原来的 `GetCurrentRecoilOffset` / `GetCurrentRecoilRotation` / `GetCurrentTiltRoll` 已删）；只留纯状态查询（`GetTiltDirection` / `GetJumpState`）。
 - 新增一个事件族 = 新增一个接口 + 组件加一个缓存数组和一个转发函数；基类和已有 Animator 完全不动。
-- **`RecoilDirection` 的契约**：这一发后座推的方向，在**瞄准平面**内，X = 水平（右为正）、Y = 垂直（上为正）。`UWeaponAnimComponent::Fire` 统一归一化后再分发，所以 animator 只会拿到**单位向量**或**零向量**；零向量（未传 / 传了 NaN）表示“这一发没有方向”，各 animator 按自己配置的幅度原样播放。
+- **`RecoilDirection` 的契约**：这一发后座在**瞄准平面**内的向量，X = 水平（右为正）、Y = 垂直（上为正）。`UWeaponAnimComponent::Fire` **不归一化**直接转发（归一化会把强度丢掉，sampler 的 `Length` 选项就没意义了），所以它的长度 = 这一发后座的强度；零向量（未传 / 传了 NaN）表示“这一发没有后座”：读向量的轴全部为 0，只有 `RecoilAxis == None` 的轴保持配置幅度。
 
 ## 基座 Animator：UWeaponAnimator_FixedDelta
 
@@ -387,20 +389,21 @@ Kick 的 6 个自由度各配一个 `FWeaponKickAxisSampler`（`LocationX / Loca
 | --- | --- |
 | `BaseValue` | 该轴的基准幅度（位移 cm / 旋转 度） |
 | `RandomizedRange` | 每发采样一次的**加性**随机区间 `[Lower, Upper]`（不是对称 jitter；旧的 `±Jitter/2` 换算成 `(-Jitter/2, +Jitter/2)`） |
-| `RecoilPower` | 后座方向对幅度的缩放强度：`0` = 满幅度、方向只决定符号；`1` = 按方向分量等比缩放；`>1` = 斜向时衰减 |
-| `RecoilAxis` | 该轴跟随方向的哪个分量：`None`（不跟随）/ `Horizontal`（`RecoilDirection.X`）/ `Vertical`（`RecoilDirection.Y`） |
+| `RecoilPower` | 后座向量对幅度的缩放强度：`0` = 满幅度、向量只决定符号；`1` = 按采样值等比缩放；`>1` = 斜向 / 弱后座时衰减 |
+| `RecoilAxis` | 该轴读向量的哪一部分：`None`（不跟随）/ `Horizontal`（`RecoilDirection.X`）/ `Vertical`（`RecoilDirection.Y`）/ `Length`（`RecoilDirection.Size()`，恒不为负） |
 
 ```
 Amplitude = BaseValue + Random(RandomizedRange)
-Weight    = Sign(c) * |c| ^ RecoilPower        // c = 方向在该轴上的分量
+c         = Horizontal ? RecoilDirection.X : Vertical ? RecoilDirection.Y : Length ? RecoilDirection.Size() : 0
+Weight    = Sign(c) * |c| ^ RecoilPower
 Value     = Amplitude * Weight
 ```
 
-- `RecoilAxis == None`，或方向是零向量（这一发没有方向）⇒ `Weight = 1`，各轴保持配置幅度；
-- 方向是单位向量但该轴分量为 0（后座垂直于该轴）⇒ `Value = 0`；
+- `RecoilAxis == None` ⇒ `Weight = 1`，该轴保持配置幅度（与向量无关）；
+- 采样值 `c` 为 0（后座垂直于该轴；`Length` 时即没有后座）⇒ `Value = 0`；所以零向量 = 这一发没有后座，除 `None` 外的轴全部为 0；
 - 幅度正负由 `BaseValue` 决定：想让某轴**逆着**后座方向走，把 `BaseValue` 配成负数即可，不另设 invert 开关；
-- `Pow` 只吃非负底数、分量为 0 时提前返回 → 不会出现 NaN；
-- 方向由组件统一归一化，animator 只读单位向量（见“事件接口”里的 `RecoilDirection` 契约）。
+- `Pow` 只吃非负底数、`c` 为 0 时提前返回 → 不会出现 NaN；
+- 向量由组件**原样转发**（不归一化），长度即强度（见“事件接口”里的 `RecoilDirection` 契约）。
 
 默认映射：`LocationX → None`（后坐后退与方向无关），`LocationY / Roll / Yaw → Horizontal`，`LocationZ / Pitch → Vertical`。默认值整体等价于旧的 `KickOffset(-1,0,0)` + `KickOffsetJitter(1,1,0.5)`、`KickRotationOffset(Pitch 1)` + `KickRotationOffsetJitter(1,2,1)`。
 

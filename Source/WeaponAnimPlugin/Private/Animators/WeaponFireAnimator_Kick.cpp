@@ -41,16 +41,28 @@ float FWeaponKickAxisSampler::SampleValue(const FVector2D& RecoilDirection) cons
 	const float UpperBound = RandomizedRange.GetUpperBoundValue();
 	const float Amplitude = BaseValue + FMath::FRandRange(LowerBound, UpperBound);
 
-	if (RecoilAxis == EWeaponKickRecoilAxis::None || RecoilDirection.IsNearlyZero())
+	if (RecoilAxis == EWeaponKickRecoilAxis::None)
 	{
-		// Nothing to follow: the axis keeps the amplitude it was authored with
+		// The axis does not read the vector at all: it keeps the amplitude it was authored with
 		return Amplitude;
 	}
 
-	const float Component = (RecoilAxis == EWeaponKickRecoilAxis::Horizontal) ? RecoilDirection.X : RecoilDirection.Y;
+	// Length is the default here because it is the only option that can never be negative, so the
+	// sign below stays positive for it
+	float Component = RecoilDirection.Size();
+	if (RecoilAxis == EWeaponKickRecoilAxis::Horizontal)
+	{
+		Component = RecoilDirection.X;
+	}
+	else if (RecoilAxis == EWeaponKickRecoilAxis::Vertical)
+	{
+		Component = RecoilDirection.Y;
+	}
+
 	if (FMath::IsNearlyZero(Component))
 	{
-		// The recoil is perpendicular to this axis
+		// The recoil is perpendicular to this axis, or absent altogether (a zero vector lands here
+		// for every option but None)
 		return 0.f;
 	}
 
