@@ -486,6 +486,130 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 
 ---
 
+# 值驱动器（ValueDriver）
+
+> **状态：设计已定，尚未实现。** 先落地 driver，再逐个 animator 替换（见“迁移顺序”）。
+
+## 动机
+
+8 个 animator 各自写了一套“让数值逼近目标”的逻辑，其中真正“恢复到 0”的只有 Kick / Gradual 的恢复分支，其余目标都不是 0：
+
+| Animator | 状态 | 目标 | 现在的积分器 |
+| --- | --- | --- | --- |
+| Kick | `FVector` + `FRotator` | 恢复分支 → 0；播放分支走曲线表（不进 driver） | `ComputeInterpAlpha` + `Lerp` |
+| Gradual | `FVector` + `FRotator` | 构建 → 配置偏移；恢复 → 0 | 同上（两套 rate） |
+| Bob | `FVector` + `FRotator` | 每帧由相位算出的 target | 同上（位移 / 旋转两个 rate） |
+| Tilt | `FVector` + `float` | 按 `TiltDirection` 选 0 / Left / Right | 同上 |
+| Jump | `float` | 按状态机选 0 / Jump / MidAir / Land | 同上（rate 随状态切换） |
+| Sway | `FRotator` | 输入算出的 target（无输入 = 0） | `FMath::RInterpTo` |
+| MovementOffset | `FVector` + `float` | 输入算出的 target | `VInterpTo` + `FInterpTo` |
+| Handlagging / BSSpringDamper | 每轴 value + 弹簧状态 | 输入算出的 target | 二阶滤波（**不进 driver**） |
+
+共性是“**一阶逼近目标**”，不是“恢复到 0”，所以叫 **ValueDriver**；恢复只是 `Target = 0` 的特例。
+
+## 与引擎现成件的关系（不重复造轮子）
+
+积分器**全部用 UE 现成 API**，driver 只做分发 + 参数类型化 + 统一调用形状：
+
+| 模式 | 引擎 API |
+| --- | --- |
+| LegacyEaseOut | `FMath::InterpEaseOut(Current, Target, Clamp(dt * Rate, 0, 1), 2.f)`，与现有 `Lerp(Current, Target, 1 - (1 - a)²)` 等价 |
+| InterpTo | `FMath::FInterpTo` / `VInterpTo` / `RInterpTo` |
+| SpringDamper | `FMath::SpringDamperSmoothing(Value, Velocity, Target, 0, dt, SmoothingTime, DampingRatio)` |
+
+引擎里**没有**“策划可选模式 + 多态参数 + 统一状态”这层封装 —— 这正是 driver 要补的。引擎另有 `SpringMath`（`Core/Public/Math/SpringMath.h`：CriticalSpringDamper / CriticalDecay / VelocitySpringDamper + half-life / strength 参数化）和 Kismet 的 `FloatSpringInterp` / `VectorSpringInterp` / `QuaternionSpringInterp`（状态是 `FFloatSpringState` 等，形状与 `{Value, Velocity}` 不同），v1 都不纳入。
+
+## 类型
+
+照抄 animator 的 **params 半边**（`TInstancedStruct` + 每模式一个 struct），**不要 UObject 半边**：driver 无状态、不需要虚分发、不需要 GC 保活，所以逻辑是普通 `struct` + `static`。
+
+```cpp
+// Public/Animators/WeaponValueDriver.h + Private/Animators/WeaponValueDriver.cpp
+
+/** 只做类型约束：跑哪个静态 driver 由具体 params 类型决定 */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponDriveParamsBase { GENERATED_BODY() };
+
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponDriveLegacyEaseOutParams : public FWeaponDriveParamsBase
+{
+    GENERATED_BODY()
+    /** alpha = 1 - (1 - dt * Rate)^2 + 逐轴 Lerp；非帧率无关（保留旧手感） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    float Rate = 5.f;
+};
+
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponDriveInterpParams : public FWeaponDriveParamsBase
+{
+    GENERATED_BODY()
+    /** FMath::InterpTo / VInterpTo / RInterpTo；帧率无关 */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    float Rate = 5.f;
+};
+
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParamsBase
+{
+    GENERATED_BODY()
+    /** 到达目标的时间（秒） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    float SmoothingTime = 0.2f;
+
+    /** 1 = 临界阻尼，< 1 会过冲 */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    float DampingRatio = 0.7f;
+};
+
+/** 调用方持有的运行时状态，一个自由度一个；一阶模式不读它并把它清零 */
+struct FWeaponDriveChannel
+{
+    float Value = 0.f;
+    float Velocity = 0.f;
+};
+
+struct WEAPONANIMPLUGIN_API FWeaponValueDriver
+{
+    static float    Drive(FWeaponDriveChannel& Channel, float Target, float DeltaTime,
+                          const TInstancedStruct<FWeaponDriveParamsBase>& Params);
+    static FVector  Drive(FWeaponDriveChannel (&Channels)[3], const FVector& Target, float DeltaTime,
+                          const TInstancedStruct<FWeaponDriveParamsBase>& Params);
+    static FRotator Drive(FWeaponDriveChannel (&Channels)[3], const FRotator& Target, float DeltaTime,
+                          const TInstancedStruct<FWeaponDriveParamsBase>& Params);
+};
+```
+
+- **分发按 `Params.GetScriptStruct()` 指针比较**（不另设 Mode 枚举 / 函数指针）：模式 = params 类型，编辑器里是一个 struct 类型下拉，“Mode 说弹簧、字段却是 Rate”这种非法组合不可表示；空 / 未知类型 ⇒ **返回 Current（状态不动）**。
+- **统一入口**：所有模式都走 `Drive`，弹簧要的速度就在 `FWeaponDriveChannel` 里，不存在“配了弹簧但没传速度”的调用形状错误。
+- **参数每调用传**：driver 不缓存配置，所以“每帧在两套参数间插值”（Handlagging 那种做法）将来也能直接用。
+- **默认值归属**：每个 animator params 的构造函数里 `InitializeAs<具体类型>()` 填默认（照抄 `AssociatedAnimatorClass` 在 params 构造函数里写死的做法），字段默认值写在各自 struct 的成员初始化器里。
+
+## 边界语义（必须逐位保留）
+
+| 模式 | dt ≤ 0 | 距离极小 | Rate ≤ 0 | 旋转 |
+| --- | --- | --- | --- | --- |
+| LegacyEaseOut | alpha = 0 ⇒ Current | 正常 Lerp | ⇒ Current | 逐分量 Lerp，不 normalize |
+| InterpTo（float / vector） | `Dist * Clamp(dt * Rate, 0, 1) = 0` ⇒ Current | 跳 **Target** | 跳 **Target** | — |
+| InterpTo（rotator） | 显式 `dt == 0` ⇒ **Current** | `Current == Target` ⇒ Current；delta 近似 0 ⇒ Target | 跳 Target | delta `GetNormalized()`、结果 `GetNormalized()` |
+| SpringDamper | 内部 `dt <= 0` 直接 return（值与速度都不变） | 照常积分 | — | 按三个标量通道处理 |
+
+> LegacyEaseOut 用 `FMath::InterpEaseOut` 时，它内部是 `Pow(1 - Alpha, 2)`，而现状是 `Square(1 - Alpha)`；落地前做一次数值确认，若不是逐位一致就保留显式 `Square`（行为优先于“用现成 API”）。
+
+## 不纳入范围
+
+- **Handlagging / BSSpringDamper**：它们是二阶滤波器，职责是逐位复刻引擎 / BS 资产行为（`FloatSpringInterp` 的 stiffness / damping / mass / clamp / initialize-from-target、release 进度在两套参数间插值、固定 1/120 s 子步、`SpringDamperSmoothing` + MaxSpeed / Min-Max / wrap）。包进 driver 要么丢保真度，要么把 driver 变成物理库。
+- **clamp / wrap / MaxSpeed / 首次初始化**：调用方逻辑。
+- **Kick 的曲线播放阶段**：形状来自曲线表。
+
+## 迁移顺序
+
+1. 落地 driver + 三个 params struct + 文档；`UWeaponAnimatorBase::ComputeInterpAlpha` 改成一行转发（公式单一归属），**不动任何 animator**。
+2. 逐个替换（每个是 1~2 行 + params 里把 `float XxxRate` 换成 `TInstancedStruct<FWeaponDriveParamsBase>`，默认填回现有 rate 与现有模式）：Kick 恢复分支 → Gradual（构建 + 恢复）→ Tilt → Jump → Bob → Sway → MovementOffset。
+3. 全部迁完后删掉基类的 `ComputeInterpAlpha`。
+4. 验证：三种模式分别与现有公式逐位对比（含 `dt = 0`、距离极小、`Rate <= 0`、旋转 normalize 四类边界）。
+
+---
+
 # FWeaponAnimEvalSpec
 
 每帧由组件组装，下发给所有 Pose / Animator 的共享上下文。刻意保持很小：
