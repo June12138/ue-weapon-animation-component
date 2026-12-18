@@ -714,6 +714,7 @@ protected:
 - **缺行 → 保留原始值**（相当于系数 1.0）+ 按「曲线表 + 自由度」各 Warning 一次；行名拼错与缺行同处理。
 - **没有曲线表 → 原样返回原始值**（中性形状）；Kick 据此跳过 kick（与旧版“无曲线不踢”一致）。
 - **与旧实现等价**：旧 Recoil 是 `Lerp(0, Target, alpha)` = `Target * alpha`（一条曲线驱动 6 轴），把旧曲线复制进 6 行 → 逐轴等价，迁移零手感变化。
+- **Kick 传的是差值**：`Raw = 目标 − 开火瞬间该层的当前值`（`OnFire` 把通道当前值存成 `KickStartOffset / KickStartRotation`），输出 = `起点 + (目标 − 起点) × 系数` = `Lerp(起点, 目标, 系数)`。`SampleCurveTransform` 不用改：差值当原始值传进去，结果加回起点即可。效果：上一发没恢复完的残留不会被覆盖，起点连续；峰值是**绝对目标值**（残留大于目标时这一发会反向）；曲线回到 0 时结束值 = 起点，残留保留并由恢复阶段继续拉回 0；播放期间残留冻结。
 - **渐进偏移不接曲线**：它的时间基是“随连发累积”，不是单次归一化进度；拆分后由独立的 `UWeaponFireAnimator_Gradual` 负责。
 - **旋转的旧打包**：旧 profile 的 `RecoilRotationOffset` 是 `FVector`（`X → Pitch`、`Y → Yaw`、`Z → Roll`）；新的 `FWeaponFireKickStruct` 每个自由度一个 `FWeaponKickAxisSampler`（`Roll` / `Pitch` / `Yaw` 各一个），不再有旋转打包。
 
@@ -945,7 +946,7 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 | Animator | 对应旧实现 | 驱动 | 备注 |
 | --- | --- | --- | --- |
 | `UWeaponAnimator_FixedDelta` | `BaseStates` | 静态 | 放数组首位即基座 |
-| `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7 |
+| `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7。**已改**：播放改为从开火瞬间的快照混合（`起点 + (目标 − 起点) × 系数`），上一发未恢复的残留不再被覆盖，见 §4.6.4 |
 | `UWeaponFireAnimator_Gradual` | `UpdateRecoil`（渐进部分） | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
 | `UWeaponAnimator_Bob` | `UpdateBob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
 | `UWeaponAnimator_Sway` | `UpdateSway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp。**已修**：输入是角速度（度/秒），幅度不再随帧率变化 |

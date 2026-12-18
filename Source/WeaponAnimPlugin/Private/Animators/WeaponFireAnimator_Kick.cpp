@@ -98,9 +98,15 @@ void UWeaponFireAnimator_Kick::OnFire(FVector2D RecoilDirection)
 
 	KickTarget = FVector(LocationX, LocationY, LocationZ);
 	KickRotationTarget = FRotator(Pitch, Yaw, Roll);
+
+	// The kick is blended from whatever this layer contributes right now, so a shot that starts
+	// before the previous one recovered does not pop. The channels are the state; Output is only
+	// derived from them (and is forced to identity while the layer is muted).
+	KickStartOffset = FWeaponValueDriver::GetVector(LocationChannels);
+	KickStartRotation = FWeaponValueDriver::GetRotator(RotationChannels);
+
 	CurrentKickTime = 0.f;
 	bIsPlayingKick = true;
-
 	// TODO: the camera shake and force feedback of the legacy version need a side-effect channel
 	// on UWeaponAnimComponent; an animator only produces transforms.
 }
@@ -115,13 +121,21 @@ FTransform UWeaponFireAnimator_Kick::Evaluate(const FWeaponAnimEvalSpec& Spec)
 
 		const float NormalizedTime = CurrentKickTime / FMath::Max(Params.KickAnimTime, KINDA_SMALL_NUMBER);
 
-		// The curves only shape the kick: the per shot targets sampled in OnFire stay the
-		// amplitudes and the sampled curves scale them per axis.
-		const FTransform Shaped = SampleCurveTransform(Params.KickCurveTable, NormalizedTime, KickTarget, KickRotationTarget, /*bIsNormalized*/ true);
+		// The curves only shape the kick, and the kick is blended from the value this layer had when
+		// the shot was fired: start + (target - start) * curve. Passing the delta as the raw value
+		// reuses SampleCurveTransform unchanged, and it keeps the shot continuous with the residual
+		// the previous shot may have left behind.
+		const FVector DeltaLocation = KickTarget - KickStartOffset;
+		const FRotator DeltaRotation = KickRotationTarget - KickStartRotation;
+
+		const FTransform Shaped = SampleCurveTransform(Params.KickCurveTable, NormalizedTime, DeltaLocation, DeltaRotation, /*bIsNormalized*/ true);
 
 		// The shaped value comes from the curve, not from a spring, so it overwrites the channels
-		FWeaponValueDriver::SetChannels(LocationChannels, Shaped.GetLocation());
-		FWeaponValueDriver::SetChannels(RotationChannels, Shaped.GetRotation().Rotator());
+		const FVector BlendedOffset = KickStartOffset + Shaped.GetLocation();
+		const FRotator BlendedRotation = KickStartRotation + Shaped.GetRotation().Rotator();
+
+		FWeaponValueDriver::SetChannels(LocationChannels, BlendedOffset);
+		FWeaponValueDriver::SetChannels(RotationChannels, BlendedRotation);
 
 		if (CurrentKickTime >= Params.KickAnimTime)
 		{
@@ -151,6 +165,8 @@ void UWeaponFireAnimator_Kick::ResetState()
 
 	KickTarget = FVector::ZeroVector;
 	KickRotationTarget = FRotator::ZeroRotator;
+	KickStartOffset = FVector::ZeroVector;
+	KickStartRotation = FRotator::ZeroRotator;
 	FWeaponValueDriver::SetChannels(LocationChannels, FVector::ZeroVector);
 	FWeaponValueDriver::SetChannels(RotationChannels, FRotator::ZeroRotator);
 	CurrentKickTime = 0.f;

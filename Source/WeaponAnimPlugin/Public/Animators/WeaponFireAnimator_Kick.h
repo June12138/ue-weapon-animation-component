@@ -166,6 +166,10 @@ struct WEAPONANIMPLUGIN_API FWeaponFireKickParams : public FWeaponAnimatorParams
  * animator recovers whatever the curves left behind, so a curve that does not return to zero
  * cannot leave the weapon permanently offset.
  *
+ * Every shot is blended from the offset / rotation this layer contributes at the moment it is
+ * fired (start + (target - start) * curve), so a shot that begins before the previous one
+ * recovered stays continuous; the residual is preserved and keeps recovering afterwards.
+ *
  * Every shot samples the six axis samplers once, so the recoil direction of the shot decides how
  * much of each authored amplitude is played; the curve table only shapes those sampled targets.
  *
@@ -193,6 +197,10 @@ protected:
 
 	FVector KickTarget = FVector::ZeroVector;
 	FRotator KickRotationTarget = FRotator::ZeroRotator;
+
+	/** What this layer contributed when the current shot was fired; the kick is blended from here */
+	FVector KickStartOffset = FVector::ZeroVector;
+	FRotator KickStartRotation = FRotator::ZeroRotator;
 
 	/** Current offset: one channel per axis (X / Y / Z) */
 	FWeaponDriveChannel LocationChannels[3];
