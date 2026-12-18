@@ -332,7 +332,7 @@ return Output;
 
 > **基类不声明任何事件函数**。需要响应事件的 Animator 实现下节的能力接口。基类的职责只有“求值并输出一份变换”。
 
-> **`bActive`（默认 `true`）= 静音开关**：关掉后基类 `Evaluate` 仍然照常跑（子类状态继续积分、事件照收），只是把贡献丢掉、返回 identity。identity 在链式合成与支点数学里天然是 no-op（`Pivot = AnchorInLayerSpace - 0`、`Location = 0 + Pivot - Q·Pivot = 0`），所以组件不需要任何分支。它是**临时关掉某个效果**用的，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。
+> **`bActive`（默认 `true`）= 静音开关**：配在 **`FWeaponAnimatorParamsBase::bActive`**（DA / Pose 的 params 上可编辑），基类 `Init` 读一次存到 animator 上。关掉后基类 `Evaluate` 仍然照常跑（子类状态继续积分、事件照收），只是把贡献丢掉、返回 identity。identity 在链式合成与支点数学里天然是 no-op（`Pivot = AnchorInLayerSpace - 0`、`Location = 0 + Pivot - Q·Pivot = 0`），所以组件不需要任何分支。它是**关掉某个效果**用的，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。
 
 ## 事件接口（能力接口）
 

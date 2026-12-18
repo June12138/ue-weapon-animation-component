@@ -82,9 +82,9 @@ protected:
 	 * False mutes this layer: the subclass still runs every frame (its state keeps integrating and
 	 * its events keep arriving) but the base drops the contribution and returns identity.
 	 *
-	 * Meant for switching an effect off for a while, not for runtime toggling: ResetState leaves it
-	 * alone, and a layer that is switched back on continues from the state it kept integrating, so
-	 * nothing pops and no stale kick is replayed.
+	 * Read from FWeaponAnimatorParamsBase::bActive at Init, so it is authored in the config asset;
+	 * ResetState leaves it alone, and a layer that is switched back on continues from the state it
+	 * kept integrating, so nothing pops and no stale kick is replayed.
 	 */
 	bool bActive = true;
 

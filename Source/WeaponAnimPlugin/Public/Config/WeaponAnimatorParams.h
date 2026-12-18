@@ -40,4 +40,14 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimatorParamsBase
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
 	FName AnchorName;
+
+	/**
+	 * Whether this animator contributes to the pose.
+	 *
+	 * False mutes the layer: it is still created, still evaluated every frame (its state keeps
+	 * integrating and its events keep arriving) and simply contributes nothing. UWeaponAnimatorBase
+	 * reads this once at Init; it is meant to be authored here, not switched at runtime.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
+	bool bActive = true;
 };

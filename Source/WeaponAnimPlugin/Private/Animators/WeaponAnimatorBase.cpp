@@ -161,6 +161,7 @@ void UWeaponAnimatorBase::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>
 	if (const FWeaponAnimatorParamsBase* BaseParams = Params.GetPtr<FWeaponAnimatorParamsBase>())
 	{
 		AnchorName = BaseParams->AnchorName;
+		bActive = BaseParams->bActive;
 	}
 }
 

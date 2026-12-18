@@ -285,6 +285,14 @@ struct FWeaponAnimatorParamsBase
     /** 一对一写死：派生 struct 构造函数中设置；需序列化，所以是 VisibleAnywhere 而非 EditAnywhere */
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
     TSubclassOf<UWeaponAnimatorBase> AssociatedAnimatorClass;
+
+    /** 命名支点；None = 不做支点矫正 */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    FName AnchorName;
+
+    /** false = 静音这一层（仍然每帧求值、仍然收事件，只是不贡献变换）；Init 时读入 animator */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly)
+    bool bActive = true;
 };
 ```
 
@@ -391,7 +399,7 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | AnchorName | `FName` | 引用的预设锚点名（资产侧 `UWeaponAnimDefinition::Anchors`）；`Init` 时从 params 读入。**Animator 自己不用**，由组件读取以解析该层支点 |
-| bActive | `bool` | 默认 `true`。`false` = 静音：子类照常求值（状态继续积分、事件照收），基类丢掉贡献返回 identity |
+| bActive | `bool` | 默认 `true`。`false` = 静音：子类照常求值（状态继续积分、事件照收），基类丢掉贡献返回 identity。**Init 时从 `FWeaponAnimatorParamsBase::bActive` 读入**（在 DA / Pose 的 params 上配置） |
 | Output | `FTransform` | 输出：本帧贡献。子类写**未矫正**的位移/旋转，基类 `Evaluate` 只强制 Scale = 1 后原样返回 |
 
 > `LocationOffset` / `RotationOffset` **不在基类上**：位移/旋转配置由每个派生 params struct 持有，基类只负责强制 Scale = 1。
@@ -415,7 +423,7 @@ return Output;
 - 每个效果可引用不同锚点 ⇒ 「后坐绕肩 / Sway 绕握把 / ADS 绕瞄具」可并存。
 - 子类 override 写完 `Output` 后**仍然必须**在末尾 `Super::Evaluate(Spec)`（基类在那里强制 Scale = 1）；漏调会把缩放带进链式乘法。
 - `Scale3D` 统一强制为 1（刚性变换）：组件要对 `Outer` 做 `InverseTransformPosition`，非刚体变换会让支点解析失效。
-- **`bActive == false` = 静音**：基类 `Evaluate` 在收尾处把 `Output` 置 identity 并返回，子类照常跑完（状态继续积分、事件照收），组件侧不需要任何分支 —— identity 在链式合成与支点数学里是 no-op（`Pivot = AnchorInLayerSpace - 0`、`Location = 0 + Pivot − Q·Pivot = 0`）。定位是**临时关掉某个效果**，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。
+- **`bActive == false` = 静音**：基类 `Evaluate` 在收尾处把 `Output` 置 identity 并返回，子类照常跑完（状态继续积分、事件照收），组件侧不需要任何分支 —— identity 在链式合成与支点数学里是 no-op（`Pivot = AnchorInLayerSpace - 0`、`Location = 0 + Pivot − Q·Pivot = 0`）。开关配在 **`FWeaponAnimatorParamsBase::bActive`**（DA / Pose 的 params 上可编辑），基类 `Init` 读一次存到 animator 上；定位是**关掉某个效果**，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。
 
 #### 接口
 
