@@ -9,6 +9,38 @@
 class UWeaponAnimatorBase;
 
 /**
+ * Where an animator's rotation pivots around the anchor it references.
+ *
+ * Both modes compensate rotation only: any displacement on the chain (this layer's own offset and
+ * the offsets of the layers around it) still moves the weapon's anchor point away from the anchor.
+ *
+ * No WEAPONANIMPLUGIN_API here on purpose: UHT rejects a module API macro between "enum class" and
+ * the enum name. The generated Z_Construct_UEnum_* / StaticEnum<EWeaponAnchorMode>() carry the
+ * module API themselves, so other modules can still use the enum.
+ */
+UENUM(BlueprintType)
+enum class EWeaponAnchorMode : uint8
+{
+	/**
+	 * The pivot is the anchor fixed in the parent space (the space the pose output ends up in).
+	 *
+	 * The rotation always happens around that point, no matter how far the outer layers or this
+	 * layer moved the weapon, so the anchor itself never drifts. This is the default and the
+	 * behaviour every existing asset was authored for.
+	 */
+	ParentFixed,
+
+	/**
+	 * The pivot is the weapon's own point that rests on the anchor.
+	 *
+	 * It rides the outer layers and this layer's displacement, so this animator's rotation never
+	 * swings that point - the weapon rotates around its own sight / grip instead of around a point
+	 * fixed on screen. The anchor stops marking a fixed point in the parent space.
+	 */
+	FollowWeapon
+};
+
+/**
  * Base for every animator params struct.
  *
  * A pose stores its animators as params structs (TInstancedStruct), so the data asset is pure
@@ -34,12 +66,22 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimatorParamsBase
 	 * Named pivot (the config asset's anchor table) this animator's rotation is applied around;
 	 * None = no pivot correction (the animator rotates about its own origin).
 	 *
-	 * The anchor is a point in the parent space (the space the pose output ends up in) and it
-	 * stays there: the component resolves it into this animator's space when it chains the pose,
-	 * so the displacements of the animators around it never move the anchor.
+	 * The anchor is a point in the parent space (the space the pose output ends up in); how it is
+	 * resolved into this animator's pivot is decided by AnchorMode.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
 	FName AnchorName;
+
+	/**
+	 * How AnchorName is resolved into this animator's pivot.
+	 *
+	 * ParentFixed (default) keeps the pivot on the anchor in the parent space; FollowWeapon puts it
+	 * on the weapon's own point, so the rotation rides everything that moved the weapon. The mode
+	 * is per layer and never changes the anchor table: layers referencing the same anchor may use
+	 * different modes. Without a usable anchor the mode has no effect.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
+	EWeaponAnchorMode AnchorMode = EWeaponAnchorMode::ParentFixed;
 
 	/**
 	 * Whether this animator contributes to the pose.

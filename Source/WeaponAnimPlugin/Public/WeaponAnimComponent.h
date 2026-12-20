@@ -117,10 +117,13 @@ public:
 	/**
 	 * Effective anchor table in the parent space (the space the pose output ends up in).
 	 *
-	 * An anchor is a point that stays where it is: every rotation of the pose happens around it,
-	 * so a rotation never moves the point the anchor marks (the crosshair, for example). The
-	 * displacements of the animators still move the weapon, they just do not drag the anchor
-	 * along.
+	 * An anchor is a named reference point; every animator decides with its AnchorMode how its
+	 * rotation pivots around it. ParentFixed (the default) keeps the pivot on the anchor in the
+	 * parent space, so a rotation never moves the point the anchor marks (the crosshair, for
+	 * example); FollowWeapon puts the pivot on the weapon's own point, so the rotation never swings
+	 * that point. Neither mode compensates displacement: the offsets of the animators still move
+	 * the weapon - the anchor itself stays where it is, but everything riding the weapon is
+	 * pushed away from it.
 	 *
 	 * Loaded from AnimDefinition::Anchors when an asset is set (the asset is the authoring
 	 * source); otherwise the inline table below is used as-is. The table stays mutable at
@@ -135,10 +138,11 @@ public:
 
 	// --- debug ---
 	/**
-	 * Attaches the debug drawer and keeps drawing every anchor of Anchors from now on, until
-	 * DetachDebugger is called. Anchors are rest weapon space points, so they are drawn in the
-	 * frame of OriginComponent: its SocketName socket when that socket exists (this is what makes
-	 * skeletal mesh sockets work), the component transform otherwise.
+	 * Attaches the debug drawer and keeps drawing, from now on until DetachDebugger is called:
+	 * every anchor of Anchors at rest (yellow), the same point right now (cyan) and the pivot of
+	 * every anchored layer of the target pose (magenta). All of them are parent-space points, so
+	 * they are drawn in the frame of OriginComponent: its SocketName socket when that socket
+	 * exists (this is what makes skeletal mesh sockets work), the component transform otherwise.
 	 *
 	 * Editor builds only (WEAPONANIM_DEBUG); outside the editor both calls are no-ops.
 	 */
@@ -194,9 +198,11 @@ private:
 	/**
 	 * Evaluates one pose entry, chaining its animators (earlier = outer).
 	 *
-	 * The pivot of every layer is resolved here (see the design doc): the anchor lives in the
-	 * parent space and is pulled back through the already evaluated outer chain, so it is not
-	 * moved by the displacements of the layers around it.
+	 * The pivot of every layer is resolved here (see the design doc), following that layer's
+	 * AnchorMode: ParentFixed pulls the parent-space anchor back through the already evaluated
+	 * outer chain and subtracts this layer's own displacement, so the pivot stays on the anchor in
+	 * the parent space; FollowWeapon uses the anchor in this layer's own input space, so the pivot
+	 * rides everything that moved the weapon.
 	 */
 	FTransform EvaluatePose(int32 PoseIndex);
 	/**
@@ -235,6 +241,13 @@ private:
 	TWeakObjectPtr<USceneComponent> DebuggerOriginComponent;
 	/** Socket of DebuggerOriginComponent used as the debug frame while it exists */
 	FName DebuggerSocketName = NAME_None;
+	/**
+	 * The pivot of every anchored layer of the target pose, filled by EvaluatePose while the pose
+	 * is chained. Drawing only, in the layer's own input space: a FollowWeapon layer contributes
+	 * the weapon's own point (the anchor's coordinates), a ParentFixed layer the point that
+	 * compensates its displacement.
+	 */
+	TArray<FVector> LayerPivots;
 #endif
 
 	/** Visits every runtime animator and caches the capability interfaces it implements */

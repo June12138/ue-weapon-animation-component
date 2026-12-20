@@ -65,6 +65,14 @@ public:
 	FName GetAnchorName() const { return AnchorName; }
 
 	/**
+	 * How the component resolves this animator's pivot from the anchor, resolved from the params
+	 * at Init.
+	 *
+	 * Read by the component while it chains the pose; the animator itself never uses it.
+	 */
+	EWeaponAnchorMode GetAnchorMode() const { return AnchorMode; }
+
+	/**
 	 * Clears this animator's runtime state (kick, phase, smoothed offsets) and leaves the params
 	 * alone. Called by UWeaponAnimComponent::ResetAnimatorStates on respawn / reload.
 	 * Subclasses override and must call Super::ResetState.
@@ -77,6 +85,13 @@ protected:
 	 * while it chains the pose; the animator itself never uses it.
 	 */
 	FName AnchorName;
+
+	/**
+	 * Resolved from the params at Init. Read by the component to pick the pivot of this layer:
+	 * ParentFixed keeps it on the anchor in the parent space, FollowWeapon puts it on the weapon's
+	 * own point. The animator itself never uses it.
+	 */
+	EWeaponAnchorMode AnchorMode = EWeaponAnchorMode::ParentFixed;
 
 	/**
 	 * False mutes this layer: the subclass still runs every frame (its state keeps integrating and
