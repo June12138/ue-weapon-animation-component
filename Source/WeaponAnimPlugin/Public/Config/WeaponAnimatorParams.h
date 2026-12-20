@@ -31,11 +31,17 @@ enum class EWeaponAnchorMode : uint8
 	ParentFixed,
 
 	/**
-	 * The pivot is the weapon's own point that rests on the anchor.
+	 * The pivot is the anchor's rest-space coordinates used directly in this layer's input space:
+	 * no pull-back through the outer chain, no subtraction of this layer's displacement.
 	 *
-	 * It rides the outer layers and this layer's displacement, so this animator's rotation never
-	 * swings that point - the weapon rotates around its own sight / grip instead of around a point
-	 * fixed on screen. The anchor stops marking a fixed point in the parent space.
+	 * The rotation happens around the weapon's own sight / grip instead of a point fixed in the
+	 * parent space, which reduces the swing. Per layer, the pivot is exact only when the inner
+	 * chain does not displace that anchor point; otherwise the pivot deviates from the weapon's
+	 * material point by about the inner displacement times this layer's rotation angle (a per-layer
+	 * pivot deviation, not a chain-level output error: with every layer FollowWeapon on the same
+	 * anchor the chain composes to F(p) = R(p - A) + A + D, so the rest point A maps to A + D and
+	 * rotation adds no extra swing). The anchor is no longer a fixed reference point in the parent
+	 * space.
 	 */
 	FollowWeapon
 };
@@ -75,10 +81,15 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimatorParamsBase
 	/**
 	 * How AnchorName is resolved into this animator's pivot.
 	 *
-	 * ParentFixed (default) keeps the pivot on the anchor in the parent space; FollowWeapon puts it
-	 * on the weapon's own point, so the rotation rides everything that moved the weapon. The mode
-	 * is per layer and never changes the anchor table: layers referencing the same anchor may use
-	 * different modes. Without a usable anchor the mode has no effect.
+	 * ParentFixed (default) keeps the pivot on the anchor fixed in the parent space; FollowWeapon
+	 * uses the anchor's rest-space coordinates directly in this layer's input space (no pull-back
+	 * through the outer chain, no subtraction of this layer's displacement), so it is exact only
+	 * when the inner chain does not displace that anchor point and otherwise the per-layer pivot
+	 * deviates from the weapon's material point by about inner displacement times this layer's
+	 * rotation angle. Neither mode compensates displacement; only ParentFixed keeps the rotation
+	 * centre fixed in the parent space. The mode is per layer and never changes the anchor table:
+	 * layers referencing the same anchor may use different modes.
+	 * Without a usable anchor the mode has no effect.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
 	EWeaponAnchorMode AnchorMode = EWeaponAnchorMode::ParentFixed;

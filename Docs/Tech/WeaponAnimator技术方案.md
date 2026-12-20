@@ -48,7 +48,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | 只输出 Transform | 组件不碰任何场景组件，输出交给外部消费 |
 | Animator 只产出原始变换 | Animator 只写自己的 `(Q, L)`；**支点解析 + 链式相乘由组件 `EvaluatePose` 负责**（外→内逐层解析），全局只有一处支点数学 |
 | 锚点集中管理 | 旋转中心以名字存放在资产级 `UWeaponAnimDefinition::Anchors` 表，Animator 只存 `FName`，避免多个 Animator 各存一份坐标造成漂移 |
-| 锚点固定在父空间 | 锚点是父空间里一个**被命名的参考点**，每个 Animator 用 `AnchorMode` 决定旋转绕它的哪种位置发生：`ParentFixed`（默认）支点钉在父空间 `A`（`P_i = O_i⁻¹(A) − L_i`）；`FollowWeapon` 支点骑在武器身上（`P_i = A`）。**两档都只补偿旋转、不补偿位移**——位移一定把武器上的锚点推离 `A` |
+| 锚点是父空间命名的参考点 | 锚点是父空间里一个**被命名的参考点**，每个 Animator 用 `AnchorMode` 决定旋转绕它的哪种位置发生：`ParentFixed`（默认）支点钉在父空间 `A`（`P_i = O_i⁻¹(A) − L_i`）；`FollowWeapon` 直接取锚点 rest 坐标作为本层入空间的支点（`P_i = A`，不回拉外层链、不减 `L_i`），只有内层链不位移该锚点时 `P_i = A` 才精确等于武器该材料点在本层入空间的坐标，否则 `P_i` 与该坐标相差内层位移 `Δ`，经本层旋转后材料点输出偏移 ≈ `|Δ| × 本层旋转角`（逐层支点偏差，不是链级误差）；全 FollowWeapon 同锚点链级合成仍为 `F(p) = R(p − A) + A + D`，rest 材料点 `A` 的像为 `A + D`。**两档都只补偿旋转、不补偿位移**——位移一定把武器上的锚点推离 `A` |
 | 锚点不产生第二条通道 | 锚点表 + 派生读数都只是参考量：组件仍然只输出一个 Transform，锚点既不参与 Blend、也不进冻结快照 |
 | 数据与逻辑分离 | params 用 `TInstancedStruct`（纯数据、值拷贝），逻辑与运行时状态放在 UObject animator；不再使用嵌套 Instanced UObject |
 | DA 只读数据源 + 加载期实例化 | 读 DA 的 params struct → 取 `AssociatedAnimatorClass` → `NewObject` 生成 animator → 把 params 作为只读副本传入 `Init()` |
@@ -97,7 +97,6 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | bIsTransitioning | `bool` | 是否正在过渡 |
 | EvalSpec | `FWeaponAnimEvalSpec` | 每帧组装 |
 | Anchors | `UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FVector>` | **生效**锚点表（**父空间**，rest 帧取值）；有 `AnimDefinition` 时由 `AnimDefinition->Anchors` 整体覆盖，否则用内联值 |
-| LayerPivots | `TArray<FVector>`（`#if WEAPONANIM_DEBUG`） | `EvaluatePose` 里顺手写下的**每层父空间生效支点**，只给 `DrawDebugger` 画；非反射、编辑器外不存在 |
 | DebuggerOriginComponent | `TWeakObjectPtr<USceneComponent>` | 调试绘制的目标坐标系组件（弱引用，目标销毁即停止绘制）；未挂调试器时为空 |
 | DebuggerSocketName | `FName` | 调试绘制的 socket 名；目标组件上存在该 socket 时用 socket 坐标系 |
 
@@ -142,20 +141,20 @@ Tick:
 - **组件上是生效表**：`UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchor") TMap<FName, FVector> Anchors`。`LoadAnimDefinition` 在有 DA 时用 `AnimDefinition->Anchors` **整体覆盖**它（与 `Poses` 同一套语义：DA 是权威源），没有 DA 时用内联的值。
 - 运行期 `SetAnchorPosition` 改的是生效表，**不会脏化资产**；但再次 `LoadAnimDefinition` 会被 DA 的表覆盖掉。
 - 接口：
-  - `UFUNCTION(BlueprintCallable) FVector GetAnchorPosition(FName) const`；未注册返回 `ZeroVector`（等价于“绕**父空间**原点”）。
+  - `UFUNCTION(BlueprintCallable) FVector GetAnchorPosition(FName) const`；未注册返回 `ZeroVector`。注意实际求值走的是 `TryGetAnchor`：未命中 ⇒ `Pivot = 0` ⇒ 该层绕**本层自身**原点旋转（不是绕父空间原点）。
   - `UFUNCTION(BlueprintCallable) void SetAnchorPosition(FName, FVector)`；由外部（动画机 / 挂点同步 / 子类封装）运行时刷新，组件自身不写。
 - const 约定：锚点查询为 `const`；`UWeaponAnimatorBase::Evaluate` **不是** `const`（会写 `Output` 与持续型 Animator 的内部状态），不要为了“可读”给它加 `const`。
 - 引用：Animator 只存 `FName AnchorName` + `EWeaponAnchorMode AnchorMode`（自己都不读）；**组件在 `EvaluatePose` 里查表得到父空间点 `A`，再按 `AnchorMode` 解析成该层的支点**。DA 里的 Pose / Animator **只保存锚点名字**，坐标随武器型号/挂点变化，因此同一份 DA 可在不同武器上复用。
 - **语义（按 `AnchorMode` 分两档）**：
   - `ParentFixed`（默认）：支点钉在父空间 `A`，`P_i = O_i⁻¹(A) − L_i`——链上任何旋转都绕父空间里那个固定点转，任何 Animator 的位移只挪武器、不挪支点；
-  - `FollowWeapon`：支点骑在武器身上，`P_i = A`（**本层入空间**里的锚点坐标，不回拉外层链、不减 `L_i`）——旋转绕「武器自己那个点」转；内层链把武器搬走了，支点就在搬走后的位置上。
-- **必须说清的一点**：两档都**只补偿旋转、不补偿位移**。链上任何位移（本层 `L_i` 与外层位移）都会把武器上的锚点推离 `A`：`ParentFixed` 保证「旋转中心恒为父空间 `A`」，`FollowWeapon` 保证「旋转完全不甩武器上的那个点」。因此「把准星配成锚点 + `ParentFixed`」只保证**旋转**不动准星；打开 `FollowWeapon` 后锚点会跟着位移一起走，**不再标记屏幕中心**。想要「准星钉死屏幕中心」是另一件事（位移补偿），不在本机制范围内。
-- 开关**逐层生效、不修改锚点表**：同一 anchor 名在不同层可以有不同模式；想让整条链的旋转都不甩准星，所有带旋转且引用该锚点的层都要开（链级跟随 ≡ 逐层都开）。纯位移层（`Q_i = I`）开不开结果相同。
-- **`FollowWeapon` 的精度**：支点取「锚点在本层入空间里的坐标」。只有**最内层**（数组最后一个）的入空间就是武器 rest 空间，它的支点才精确落在武器自身的那个点上；更外层的层，入空间已被内层链搬过，支点与「武器自身的那个点」相差内层链对该点的位移，最终误差量级 = 内层位移 × 本层旋转角（实践中极小）。**不需要跨层状态**：内层把武器搬走了，支点自然就在搬走后的位置上。
+  - `FollowWeapon`：支点 `P_i = A`（**本层入空间**里的锚点 rest 坐标，不回拉外层链、不减 `L_i`）——旋转绕本层入空间里的 `A` 发生；只有内层链不位移该锚点时，`P_i = A` 才精确等于武器该材料点在本层入空间的坐标；否则 `P_i` 与该坐标相差内层链对该点的位移 `Δ`，经本层旋转后材料点的输出偏移 ≈ `|Δ| × 本层旋转角`（实践中很小；这是逐层支点偏差，不是链级输出误差：全 FollowWeapon 同锚点链级合成严格为 `F(p) = R(p − A) + A + D`，rest 材料点 `A` 的像就是 `A + D`，旋转不另加甩动）。
+- **必须说清的一点**：两档都**只补偿旋转、不补偿位移**。链上任何位移（本层 `L_i` 与外层位移）都会把武器上的锚点推离 `A`：`ParentFixed` 保证「旋转中心恒为父空间 `A`」；`FollowWeapon` 把旋转中心放在本层入空间的 `A`（减少甩动），但锚点不再是父空间固定参考点——只有内层链不位移该锚点时 `P_i = A` 才精确等于武器该材料点在本层入空间的坐标，否则 `P_i` 与该坐标相差内层位移 `Δ`，经本层旋转后材料点输出偏移 ≈ `|Δ| × 本层旋转角`（混模式链同；这是逐层支点偏差，不是链级误差）。全 `FollowWeapon` 同锚点链级合成严格为 `F(p) = R(p − A) + A + D`，rest 材料点 `A` 的像就是 `A + D`，旋转不会额外把它甩开。因此「把准星配成锚点 + `ParentFixed`」只保证**旋转**不动准星；打开 `FollowWeapon` 后锚点会跟着位移一起走，**不再标记屏幕中心**。想要「准星钉死屏幕中心」是另一件事（位移补偿），不在本机制范围内。
+- 开关**逐层生效、不修改锚点表**：同一 anchor 名在不同层可以有不同模式；想让各层旋转都尽量绕武器自身那个点，所有带旋转且引用该锚点的层都要开（链级跟随 ≡ 逐层都开）。纯位移层（`Q_i = I`）开不开结果相同。
+- **`FollowWeapon` 的逐层支点精度**：支点取「锚点在本层入空间里的 rest 坐标」，**精确条件是内层链不位移该锚点**（不是「只有最内层」）：内层有位移时，支点坐标 `P_i = A` 与武器该材料点在本层入空间的坐标相差内层链对该点的位移 `Δ`，经本层旋转后材料点的输出偏移 ≈ `|Δ| × 本层旋转角`（实践中很小；混模式链同）。这是逐层支点偏差，不是链级输出误差：全 `FollowWeapon` 同锚点链级合成严格为 `F(p) = R(p − A) + A + D`，rest 材料点 `A` 的像就是 `A + D`。Pivot 从未参与内层位移的计算，也不需要跨层状态：每层只取锚点 rest 坐标放进自己的入空间。
 - 缺失降级：`AnchorName == NAME_None` 或查表未命中 ⇒ **不做支点矫正**（`Pivot = 0`），该层退化为绕自身原点旋转，不影响其它 Animator（与改造前行为一致；此时 `AnchorMode` 无意义）。锚点显式配在 `(0,0,0)` 则是正常情况（锚点就是父空间原点这个点），不需要 `IsNearlyZero` 之类的短路。
-- **加载期校验**：`BuildRuntimeAnimators` 收集所有 params 引用的锚点名，未命中 `Anchors` 的去重后统一 Warning（运行期零开销）；另可对「`AnchorMode == FollowWeapon` 但没有有效锚点」的层 Warning 一次。拼错锚点名是最常见的配置错误，静默退化到「绕原点」很难查。
-- 矫正公式（**在组件里施加**，两档共用）：`L' = L + (P − Q·P)`，只有 `P` 的取法分档。展开：`ParentFixed` 为 `T_i(p) = Q_i(p − O_i⁻¹(A) + L_i) + O_i⁻¹(A)`（**先按 `L` 平移、再绕父空间锚点旋转**）；`FollowWeapon` 为 `T_i(p) = Q_i(p − A) + A + L_i`（**先绕武器上的锚点旋转、再平移**）。两档的 `L_i` 都在入空间生效，都会被**外层**旋转转向。
-- 性能：每帧 N(Pose) × M(Animator) 次查表；`ParentFixed` 层多一次刚体求逆（`FollowWeapon` 层不需要）。支点依赖外层链、**每帧都变**，因此**不能**缓存到 Animator，只有锚点表本身变化才失效。
+- **加载期校验**：`BuildRuntimeAnimators` 收集所有 params 引用的**命名**锚点，未命中 `Anchors` 的去重后统一 Warning（运行期零开销）；另对 `AnchorMode == FollowWeapon` 且 `AnchorName == NAME_None`（无名锚点，模式完全无效）Warning 一次。有名字但不在表里由缺失锚点 Warning 覆盖，不重复警告。拼错锚点名是最常见的配置错误，静默退化到「绕原点」很难查。
+- 矫正公式（**在组件里施加**，两档共用）：`L' = L + (P − Q·P)`，只有 `P` 的取法分档。展开：`ParentFixed` 为 `T_i(p) = Q_i(p − O_i⁻¹(A) + L_i) + O_i⁻¹(A)`（**先按 `L` 平移、再绕父空间锚点旋转**）；`FollowWeapon` 为 `T_i(p) = Q_i(p − A) + A + L_i`（**先绕本层入空间里的 `A` 旋转、再平移**）。`ParentFixed` 的 `L_i` 先平移再绕锚点旋转，因此会被本层及外层旋转转向；`FollowWeapon` 的 `L_i` 在旋转之后相加，只被外层旋转转向。
+- 性能：每帧 N(Pose) × M(Animator) 次查表；`ParentFixed` 层多一次刚体求逆（`FollowWeapon` 层不需要）。`ParentFixed` 支点依赖外层链、**每帧都变**，因此**不能**缓存到 Animator，只有锚点表本身变化才失效。
 - **锚点读数（只用于 debug）**：锚点本身**永远不动**；调试绘制给出它的**原位**（黄）与**该点此刻的真实位置**（青 = `OutputTransform·A`），两者之间的线 = 位移 + 旋转让它离开了多远。
 
 #### 调试绘制（AttachDebugger）
@@ -165,7 +164,7 @@ Tick:
 | 项 | 实现 |
 | --- | --- |
 | 目标坐标系 | `USceneComponent::DoesSocketExist(SocketName)` 为真 → `GetSocketTransform(SocketName)`（世界空间），否则 `GetComponentTransform()`。两个都是 `USceneComponent` 的**虚函数**，所以骨骼网格 socket 不需要 `Cast<USkeletalMeshComponent>` |
-| 绘制 | `DrawDebugCoordinateSystem`（目标坐标系原点）+ **图例**（黄=锚点原位 / 青=该点当前真实位置 / 品红=逐层支点）+ 每个锚点**两个球**：锚点原位（黄，`OriginTransform.TransformPosition(Anchor)`）与**该点当前真实位置**（青，`OutputTransform.TransformPosition(Anchor)`）+ 两球之间的连线 + 一条 `DrawDebugString` 名字；外加 Target Pose 每一层的**支点**（品红，来自 `LayerPivots`，**用支点自己的坐标**，不要推过外层链）。把 `OriginComponent` 指向施加输出变换的坐标系（第一人称下是相机）即可直接验证：**黄球是锚点原位（永远不动），青球是那个点此刻的真实位置，两者之间的线就是它离开了多远**；`FollowWeapon` 层的品红支点落在黄球上（武器身上的那个点，不随外层位移漂），`ParentFixed` 层的品红支点偏离黄球（那是补偿自身位移的点） |
+| 绘制 | `DrawDebugCoordinateSystem`（目标坐标系原点）+ `Anchors` 里每个锚点的**原位**（黄球，`OriginTransform.TransformPosition(Anchor)`，父空间里的固定参考点）+ 一条 `DrawDebugString` 名字。位移后的真实位置与逐层旋转中心暂不绘制 |
 | 生命期 | 全部单帧：线条 `bPersistentLines = false` / `LifeTime = -1`（走 World line batcher，每帧刷新），文字 `Duration = 0`（`AHUD` 保证至少画一帧后清掉）。**注意** `Duration = -1` 会让 `AHUD` 的 `TimeRemaining` 永不递减、条目永久堆积，所以不能用默认值 |
 | 引用 | `TWeakObjectPtr<USceneComponent>`：目标组件销毁 → `Get()` 为空 → 直接返回，不会悬空。**只读**，不驱动、不修改任何场景组件 |
 | 空参数 | `AttachDebugger(nullptr, ...)` 只 Warning 并返回，**不**改变已有状态；停止绘制用 `DetachDebugger()` |
@@ -241,19 +240,20 @@ for (const UWeaponAnimatorBase* Animator : RuntimePoses[PoseIndex].Animators)  /
     if (TryGetAnchor(Animator->GetAnchorName(), Anchor))
     {
         Pivot = Animator->GetAnchorMode() == EWeaponAnchorMode::FollowWeapon
-            ? Anchor                                                          // 武器自身的点：跟着外层链和本层 L 走
+            ? Anchor                                                          // 本层入空间里的锚点 rest 坐标（不回拉、不减 L）
             : Outer.InverseTransformPosition(Anchor) - Raw.GetLocation();     // 钉在父空间 A
     }
 
     const FTransform T(Raw.GetRotation(),
                        Raw.GetLocation() + Pivot - Raw.GetRotation().RotateVector(Pivot));   // L' = L + (P − Q·P)
 
+    // Debug only: the layer's rotation centre in the final parent space = Outer(Pivot + L)
     Outer = T * Outer;
 }
 return Outer;
 ```
 
-`FTransform` 的 `A * B` 是「先应用 A 再应用 B」（`T = Q(B)·T(A) + T(B)`），因此 `[Root, Sway, Bob]` 的嵌套是 `Bob ⊂ Sway ⊂ Root`：根就是最终父变换；同理 `T_i * Outer` = 先施加本层再施加外层链。**本层的入空间 = 内层链（数组里更靠后的层）作用后的空间**，只有最内层的入空间就是武器 rest 空间——这正是 `FollowWeapon` 的支点取「入空间里的锚点坐标」时，锚点会跟着武器走的原因。
+`FTransform` 的 `A * B` 是「先应用 A 再应用 B」（`T = Q(B)·T(A) + T(B)`），因此 `[Root, Sway, Bob]` 的嵌套是 `Bob ⊂ Sway ⊂ Root`：根就是最终父变换；同理 `T_i * Outer` = 先施加本层再施加外层链。**本层的入空间 = 内层链（数组里更靠后的层）作用后的空间**，只有最内层的入空间就是武器 rest 空间。`FollowWeapon` 直接取「本层入空间里的锚点 rest 坐标」，所以只在**内层链不位移该锚点**时 `P_i = A` 才精确等于武器该材料点在本层入空间的坐标；否则 `P_i` 与该坐标相差内层位移 `Δ`，经本层旋转后材料点输出偏移 ≈ `|Δ| × 本层旋转角`（逐层支点偏差，不是链级误差；全 FollowWeapon 同锚点链级合成本身仍严格为 `F(p) = R(p − A) + A + D`）。
 
 逐层公式：
 
@@ -263,8 +263,8 @@ B_i    = O_i⁻¹(A_i)                              // 父空间锚点 → 本�
 
 ParentFixed :  P_i = B_i − L_i                    // 扣掉本层自身位移
                T_i(p) = Q_i·(p − B_i + L_i) + B_i  // 先按 L_i 平移、再绕父空间固定点旋转
-FollowWeapon:  P_i = A_i                          // 本层入空间里的锚点坐标，不回拉外层链
-               T_i(p) = Q_i·(p − A_i) + A_i + L_i  // 先绕武器上的锚点旋转、再平移
+FollowWeapon:  P_i = A_i                          // 本层入空间里的锚点 rest 坐标，不回拉外层链、不减 L_i
+               T_i(p) = Q_i·(p − A_i) + A_i + L_i  // 先绕本层入空间的 A 旋转、再平移
 
 两档共用：T_i(p) = Q_i·(p − P_i) + P_i + L_i，即 L' = L + (P − Q·P)
 ```
@@ -273,16 +273,16 @@ FollowWeapon:  P_i = A_i                          // 本层入空间里的锚点
 
 ```
 ParentFixed ：F = Trans(T_accum) ∘ R_A(Q_0·Q_1·…·Q_n)
-FollowWeapon：F(p) = R·(p − A) + A + D        （R = Q_0·…·Q_n，D = 各层位移累加，内层位移仍被外层旋转转向）
+FollowWeapon：F(p) = R·(p − A) + A + D        （同一锚点、链上各层都开；R = Q_0·…·Q_n，D = 各层位移累加，内层位移仍被外层旋转转向）
 ```
 
-即：两档都是「所有旋转合成**一个**绕某个点的旋转 + 位移累加」，区别只在绕的是**父空间固定点 `A`** 还是**武器身上的点 `A`**。
+即：两档都是「所有旋转合成**一个**绕某个点的旋转 + 位移累加」，区别只在绕的是**父空间固定点 `A`** 还是**本层入空间里的锚点 rest 坐标 `A`**（后者不保证是武器材料点，见上述精度条件）。
 
 **位移项 `- L_i` 不可省（`ParentFixed`）**：本层自己的位移会把枪挪开，支点必须跟着挪同样的量，锚点才不会被拖走。实测（300 组随机配置）：带这一项 0 组违规，去掉则 300 组全部违规。
 
-**两档都不补偿位移**：链上任何位移都会把武器上的锚点推离 `A`（`ParentFixed` 下准星落在 `A + O_rot·Q·(A − B + L)`）。`FollowWeapon` 换来的不是「准星不动」，而是「旋转不甩准星」。
+**两档都不补偿位移**：链上任何位移都会把武器上的锚点推离 `A`（`ParentFixed` 下准星落在 `A + O_rot·Q·(A − B + L)`）。`FollowWeapon` 换来的不是「准星不动」，而是把旋转中心从父空间 `A` 换成各层入空间里的 `A`（减少甩动；逐层支点与武器该材料点的坐标差 `Δ` = 内层位移，经本层旋转后材料点输出偏移 ≈ `|Δ| × 本层旋转角`，混模式链同；全 FollowWeapon 同锚点链级合成下 rest 材料点 `A` 的像为 `A + D`，旋转不另加甩动）。
 
-**开关是逐层的**：想让整条链的旋转都不甩准星，所有**带旋转且引用该锚点**的层都要开；外层开、内层默认 ⇒ 内层仍绕父空间 `A` 转（那时 `A` 已不在准星上）。纯位移层（`Q_i = I`）开不开结果相同（`L' = L`）。
+**开关是逐层的**：想让各层旋转都尽量绕武器自身那个点，所有**带旋转且引用该锚点**的层都要开；外层开、内层默认 ⇒ 内层仍绕父空间 `A` 转（那时 `A` 已不在准星上）。纯位移层（`Q_i = I`）开不开结果相同（`L' = L`）。
 
 | 边界情况 | 结果 |
 | --- | --- |
@@ -290,8 +290,9 @@ FollowWeapon：F(p) = R·(p − A) + A + D        （R = Q_0·…·Q_n，D = 各
 | 数组中有 null 元素 | 跳过 |
 | 未配 / 未命中锚点 | **不做支点矫正**（`Pivot = 0`），该层绕自身原点旋转；此时 `AnchorMode` 无意义 |
 | 锚点显式配在原点 | 正常情况：锚点是父空间原点这个点 |
-| 外层有位移 + 内层旋转 | `ParentFixed`：内层仍绕**原始**父空间 `A` 转（支点不随外层位移漂移）；`FollowWeapon`：内层绕武器上的 `A` 转，支点跟着外层链走 |
-| 外层 FollowWeapon + 内层 ParentFixed | 内层仍绕父空间 `A` 转，武器上的锚点会被内层旋转甩开（逐层语义，不自动传播） |
+| 纯旋转（`L_i = 0`、`A_i != 0`） | 单层 `Outer = I` 时两档 `P_i = A_i`、结果逐位相同；多层纯旋转且各层引用同一锚点时，`Outer` 纯旋转固定该锚点（`Outer⁻¹(A) = A`），两档仍逐位相同；真正触发差异的是每层锚点不同，或存在位移（`L_i != 0`） |
+| 外层有位移 + 内层旋转 | `ParentFixed`：内层仍绕**原始**父空间 `A` 转（支点不随外层位移漂移）；`FollowWeapon`：内层绕本层入空间里的 `A` 转（不回拉外层链），其旋转中心在最终父空间是 `Outer(A + L_i)`，外层旋转仍会转动内层位移（计入位移累加）；逐层支点与武器该材料点的坐标差 `Δ` = 内层位移，经本层旋转后材料点输出偏移 ≈ `|Δ| × 本层旋转角` |
+| 外层 FollowWeapon + 内层 ParentFixed | 内层仍按 `ParentFixed` 绕父空间 `A` 转；只有存在位移使武器上的该材料点离开 `A` 时，内层旋转才会把它绕 `A` 甩开（无位移时该点就在 `A` 上，旋转不动它）；逐层语义，不自动传播 |
 | 纯位移层（`Q_i = I`） | 两档结果相同（`L' = L`），开关无影响 |
 | 空 Pose | 输出 `FTransform::Identity` |
 | 第 0 个元素不是基座 | 它就成了最外层父变换，武器位置会漂（不做校验，靠“基座放首位”约定） |
@@ -309,11 +310,11 @@ FollowWeapon：F(p) = R·(p − A) + A + D        （R = Q_0·…·Q_n，D = 各
 class UWeaponAnimatorBase;
 
 UENUM(BlueprintType)
-enum class WEAPONANIMPLUGIN_API EWeaponAnchorMode : uint8
+enum class EWeaponAnchorMode : uint8
 {
     /** Pivot = the anchor fixed in the parent space (current behaviour) */
     ParentFixed,
-    /** Pivot = the weapon's own point resting on the anchor; it rides outer layers + this layer's offset */
+    /** Pivot = the anchor's rest coordinates used directly in this layer's input space (no pull-back, no -L) */
     FollowWeapon,
 };
 
@@ -330,7 +331,7 @@ struct FWeaponAnimatorParamsBase
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FName AnchorName;
 
-    /** 支点取法：ParentFixed（默认，钉在父空间锚点）/ FollowWeapon（骑在武器身上）；Init 时读入 animator */
+    /** 支点取法：ParentFixed（默认，钉在父空间锚点）/ FollowWeapon（用锚点 rest 坐标作为本层入空间支点）；Init 时读入 animator */
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     EWeaponAnchorMode AnchorMode = EWeaponAnchorMode::ParentFixed;
 
@@ -464,13 +465,13 @@ Output.SetScale3D(FVector::OneVector);
 return Output;
 ```
 
-- **支点矫正不在基类**：`L' = L + (P − Q·P)` 由组件按外层链算出 `P` 之后施加（见 3.3）。因此 `Evaluate()` 的返回值**不是**最终武器变换。
-- `Output` 的位移是**入空间**的平移，会被本层及外层旋转带动。`ParentFixed`：`T_i(p) = Q_i(p − B_i + L_i) + B_i`（先平移、再绕父空间锚点旋转）；`FollowWeapon`：`T_i(p) = Q_i(p − A_i) + A_i + L_i`（先绕武器上的锚点旋转、再平移）。
+- **支点矫正不在基类**：`L' = L + (P − Q·P)` 由组件在链式求值里施加（见 3.3；`ParentFixed` 按外层链算出 `P = O⁻¹(A) − L`，`FollowWeapon` 直接取 `P = A`）。因此 `Evaluate()` 的返回值**不是**最终武器变换。
+- `Output` 的位移是**入空间**的平移。`ParentFixed`：`T_i(p) = Q_i(p − B_i + L_i) + B_i`（先平移、再绕父空间锚点旋转），所以 `L_i` 会被本层及外层旋转带动；`FollowWeapon`：`T_i(p) = Q_i(p − A_i) + A_i + L_i`（先绕本层入空间里的 `A_i` 旋转、再平移），所以 `L_i` 只被**外层**旋转带动。
 - 旋转总是绕锚点发生：纯旋转即可让武器上任意点绕锚点公转，不需要额外写法。
 - 每个效果可引用不同锚点 ⇒ 「后坐绕肩 / Sway 绕握把 / ADS 绕瞄具」可并存。
 - 子类 override 写完 `Output` 后**仍然必须**在末尾 `Super::Evaluate(Spec)`（基类在那里强制 Scale = 1）；漏调会把缩放带进链式乘法。
 - `Scale3D` 统一强制为 1（刚性变换）：组件要对 `Outer` 做 `InverseTransformPosition`，非刚体变换会让支点解析失效。
-- **`bActive == false` = 静音**：基类 `Evaluate` 在收尾处把 `Output` 置 identity 并返回，子类照常跑完（状态继续积分、事件照收），组件侧不需要任何分支 —— identity 在链式合成与支点数学里是 no-op（`Pivot = AnchorInLayerSpace - 0`、`Location = 0 + Pivot − Q·Pivot = 0`）。开关配在 **`FWeaponAnimatorParamsBase::bActive`**（DA / Pose 的 params 上可编辑），基类 `Init` 读一次存到 animator 上；定位是**关掉某个效果**，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。
+- **`bActive == false` = 静音**：基类 `Evaluate` 在收尾处把 `Output` 置 identity 并返回，子类照常跑完（状态继续积分、事件照收），组件侧不需要任何分支 —— identity 在链式合成与支点数学里是 no-op（`ParentFixed` 下 `Pivot = Outer⁻¹(A) - 0`、`FollowWeapon` 下 `Pivot = A`；两档都 `Location = 0 + Pivot − Q·Pivot = 0`）。开关配在 **`FWeaponAnimatorParamsBase::bActive`**（DA / Pose 的 params 上可编辑），基类 `Init` 读一次存到 animator 上；定位是**关掉某个效果**，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。
 
 #### 接口
 
@@ -587,7 +588,7 @@ EvalSpec.InputVector = FRotator(0.f, AimRotation.Yaw, 0.f)
 | Pose（组件 `EvaluatePose`） | **逐层支点解析 + 链式相乘**：`AnchorMode` 决定支点取法（`ParentFixed`：`P_i = O_i⁻¹(A_i) − L_i`；`FollowWeapon`：`P_i = A_i`）→ `T_i` → `Outer = T_i * Outer`（靠前 = 更外层） |
 
 - 坐标系：锚点是**父空间**点；animator 自己的位移量是它输入空间里的平移量（非世界空间）。
-- 链式模型 ⇒ **顺序有意义**（靠前者的旋转会带动靠后者的位移，二阶量级），根必须首位；且支点解析依赖外层链，**评估顺序必须外→内**。
+- 链式模型 ⇒ **顺序有意义**（靠前者的旋转会带动靠后者的位移，二阶量级），根必须首位；且 `ParentFixed` 的支点解析依赖外层链（`FollowWeapon` 不依赖外层链，但仍在链式求值里一起算），**评估顺序必须外→内**。
 - 引擎语义核对：`FTransform` 的 `C = A * B` 是「先应用 A 再应用 B」（`TransformNonVectorized.h`），所以 `T_i * Outer` 里本层是子、累加值是父 —— `[Root, Sway, Bob]` 中 Root 确实是最外层；评估第 i 个之前手里的 `Outer` 也正好是 `O_i`。文档与代码一致。
 - 新增**效果**只需写 Animator；新增**合成方式**才需要动组件。支点数学全局只有组件一处实现。
 
@@ -599,14 +600,14 @@ EvalSpec.InputVector = FRotator(0.f, AimRotation.Yaw, 0.f)
 
 - 只 Blend **过渡源快照** / Target 两个 Pose 的**最终输出 Transform**；不分别 Blend Root / 锚点表 / Animator 内部状态。
 - **现状：plain blend**——位置 `FMath::Lerp`、旋转 `FQuat::Slerp`（组件 `BlendTransforms` 显式实现，不用 `FTransform::BlendWith`——它是 `FastLerp` 且会插值 Scale）。`FQuat::Slerp` 走最短路径（`SlerpFullPath` 才是全路径）；α ≤ ε / α ≥ 1−ε 的短路保留（直接返回 From / To）。
-- **过渡期间锚点会漂 ~0.01 cm，当前接受**：两端 pose 各自把武器上的准星点钉在父空间锚点 `A` 上，但直接插值两端 Transform 不完全保持这个不变式——实测 WAD_Test Aim pose（roll 0→5° 过渡）在 Alpha = 0.5 时准星漂移约 **0.011 cm**（yaw 过渡约 0.03 cm），肉眼不可见。
-- **两种 `AnchorMode` 并存时，过渡期间不保证任何钉点**：`ParentFixed` 钉父空间点、`FollowWeapon` 的锚点跟着枪走，Pose 的输出变换上没有“唯一被钉住的点”。
+- **过渡期间锚点会漂 ~0.01 cm，当前接受**：两端都是全 `ParentFixed` Pose 时各自把武器上的准星点钉在父空间锚点 `A` 上，但直接插值两端 Transform 不完全保持这个不变式——实测 WAD_Test Aim pose（roll 0→5° 过渡）在 Alpha = 0.5 时准星漂移约 **0.011 cm**（yaw 过渡约 0.03 cm），肉眼不可见。
+- **两种 `AnchorMode` 并存时，过渡期间不保证任何钉点**：`ParentFixed` 钉父空间点、`FollowWeapon` 的支点取本层入空间的 `A`，Pose 的输出变换上没有“唯一被钉住的点”。
 - **过渡源是冻结快照**：`SetTargetPose` 把当前 `OutputTransform` 存进 `TransitionFromTransform`，之后 `Blend(TransitionFromTransform, PoseOutputs[TargetPose], Alpha)`。因为源不是 `ActivePose` 的实时输出，**过渡中途再次切换不会回跳**，而是从屏幕上当前的画面继续。代价是过渡期间源 Pose 的动画不再贡献（内部状态仍然常驻热着）。
 - 过渡完成即 `ActivePose = TargetPose`。
 - alpha 线性推进，**没有 Blend 曲线**；时长是 `SetTargetPose` 的参数，写成 `!(x > eps)` 判断，NaN 时长按瞬切处理（否则 NaN alpha 会污染整局）。
 - 旧组件中“姿态切换级”的线性插值（Base 位置/旋转 Lerp 等）由最终 Blend 取代，可删除。
 - 持续型 Animator 内部的平滑（Sway 的 RInterpTo、Bob 的 Lerp 等）保留在 Animator 内部。
-- **没有副作用通道**：镜头震动、力反馈、相机 roll、瞄具对齐全部不实现，组件层和 Animator 层相关的接口都删掉了。组件的契约就是「输出一个 Transform」+ 由它派生的锚点读数，需要第二条通道时再按设计方案加。
+- **没有副作用通道**：镜头震动、力反馈、相机 roll、瞄具对齐全部不实现，组件层和 Animator 层相关的接口都删掉了。组件的契约就是「输出一个 Transform」；锚点原位绘制（黄球）只用于 debug（见 §3.1），不是公开 API，也不是契约通道。需要第二条通道时再按设计方案加。
 
 #### 后备方案（未启用）：pinned blend
 
@@ -627,7 +628,7 @@ F_α(p) = R_α(p − X) + E_α                         // Location = E_α − R_
 - **`X` 只能由 Target Pose 决定**（From 是冻结快照，不带任何模式信息 ⇒ 不存在“两端模式平均”这回事），**两端共用同一个 `X`**。
 - 两种模式并存的 Pose 输出上没有唯一钉点 ⇒ 需要 Pose 级声明（这就是本方案暂时不做的原因）：
   - `FWeaponPoseEntry::BlendPivotAnchor` + `BlendPivotMode`；`ParentFixed ⇒ X = To⁻¹(A)`（Target 钉在父空间 `A` 的那个武器点零漂移），`FollowWeapon ⇒ X = A`（武器上的锚点线性走、旋转绕它 ⇒ 准星不甩）；
-  - `BlendPivotAnchor == None` = Auto：数组顺序里第一个 `ParentFixed` 有效锚点层 → 第一个 `FollowWeapon` 有效锚点层 → 原点（存量全 `ParentFixed` 资产行为零变化）；
+  - `BlendPivotAnchor == None` = Auto：数组顺序里第一个 `ParentFixed` 有效锚点层 → 第一个 `FollowWeapon` 有效锚点层 → 原点；只有「无有效锚点 → 原点」这一档才等于现行 plain blend，对带锚点的 `ParentFixed` 资产 Auto 会选到 `X = To⁻¹(A) ≠ 0`，启用后其过渡行为会变为 pinned 插值（这正是启用该方案的目的）；
   - 不要求被任何层引用；未在锚点表里 ⇒ 加载期 Warning 并回退 Auto；加载期可缓存 Auto 解析结果；
   - 两端声明不同时只能钉住 Target 那个（另一端会漂，α = 0 / 1 仍精确）。
 - **不合并两端的 pivot 偏移**：不同 Pose 的支点可能是武器空间里不同的点，加权平均不对应任何几何事实；选一个共同的 `X`、两端各自绕它重新分解即可。
@@ -971,9 +972,9 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 
 合成公式（对应 `Docs/Design` 的边界情况表）：
 
-1. 单 Animator 纯旋转 + 锚点 `A != 0`、`L = 0` → 输出位移 = `P − Q·P`（外层链为单位变换时 `P = A`），旋转后锚点保持不动。验算：`A = (100,0,0)`、Q = yaw 90° ⇒ `L' = (100,−100,0)`。
-2. 单 Animator `L != 0` + `A != 0` → `T(p) = Q(p − A + L) + A`，即**先平移 `L` 再绕 `A` 旋转**（锚点在父空间不动）。验算：`A = (100,0,0)`、`L = (10,0,0)`、Q = yaw 90° ⇒ 输出位移 `L' = A + Q(L − A) = (100,−90,0)`，而旧公式 `L + A − Q·A` 会给 `(110,−100,0)`。
-3. 两个 Animator 交换数组顺序 → 结果**会变**（链式顺序语义）；`[Root, Effect]` 中根必须最外层。验算：Root = yaw 90、Effect = `(100,0,0)` ⇒ `[Root, Effect]` 给 `(0,100,0)`，交换后给 `(100,0,0)`。
+1. 单 Animator 纯旋转 + 锚点 `A != 0`、`L = 0`（两档都成立）→ 输出位移 = `P − Q·P`（外层链为单位变换时两档 `P = A`），旋转后锚点保持不动。验算：`A = (100,0,0)`、Q = yaw 90° ⇒ `L' = (100,−100,0)`。
+2. 单 Animator `L != 0` + `A != 0`（仅 `ParentFixed` 用此式）→ `T(p) = Q(p − A + L) + A`，即**先平移 `L` 再绕 `A` 旋转**（锚点在父空间不动）；`FollowWeapon` 为 `T(p) = Q(p − A) + A + L`（先绕本层入空间的 `A` 旋转再平移，见第 10 条）。验算（`ParentFixed`）：`A = (100,0,0)`、`L = (10,0,0)`、Q = yaw 90° ⇒ 输出位移 `L' = A + Q(L − A) = (100,−90,0)`，而旧公式 `L + A − Q·A` 会给 `(110,−100,0)`；`FollowWeapon` 的输出位移为 `(110,−100,0)`。
+3. 两个 Animator 交换数组顺序 → 结果**会变**（链式顺序语义，两档都成立）；`[Root, Effect]` 中根必须最外层。验算：Root = yaw 90、Effect = `(100,0,0)` ⇒ `[Root, Effect]` 给 `(0,100,0)`，交换后给 `(100,0,0)`。
 4. 锚点未配 / 未命中 → 不做支点矫正（`Pivot = 0`），退化为绕自身原点旋转。
 5. 根旋转时效果层位移跟着转；根自身的位移也在入空间生效（先平移再绕锚点旋转）。验算：Root = yaw 90 + `(0,0,50)`、Effect = `(100,0,0)` ⇒ `(0,100,50)`。
 6. **支点不随外层位移漂移**（本次改造的核心回归项）：`[FixedDelta(L = (0,−11.8,1)), Kick(roll 5°)]`、锚点 `A = (42,0,0)` ⇒ `P_kick = A − L = (42,11.8,−1)`，武器局部点 `(42,11.8,−1)` 在 roll 前后都应落在父空间 `(42,0,0)`；改造前它会被 roll 带到约 `(42, 0.04, 1.03)`。
@@ -981,17 +982,17 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 8. **本层位移项 `- L_i` 必须保留**：`[Outer(t), Inner(roll + L_inner)]` ⇒ `P_inner = O⁻¹(A) − L_inner`；漏掉它锚点会被本层自己的位移拖走（实测 300/300 随机配置违规）。
 9. **位移一定推离锚点（两档都一样，别误判成 bug）**：单层 `A = (0,0,50)`、`L = (0,0,−3)`、Q = pitch 6° ⇒ `ParentFixed` 下武器上的准星点落在 `A + Q·L`（偏离 ~3 cm）；`FollowWeapon` 下落在 `A + L`。两档都**只补偿旋转**。
 10. **`FollowWeapon` 单层**：支点 `P = A`（不回拉外层链、不减 `L`）⇒ `T(p) = Q(p − A) + A + L`。验算：`A = (100,0,0)`、`L = (10,0,0)`、Q = yaw 90° ⇒ 输出位移 `L' = L + A − Q·A = (110,−100,0)`，武器上的锚点落在 `(110,0,0) = A + L`（`ParentFixed` 下落在 `A + Q·L = (100,10,0)`）。
-11. **两层都 `FollowWeapon`（同一锚点）**：合成仍是**绕武器局部点 `A` 的单一旋转** + 位移累加：`F(p) = R(p − A) + A + D`，内层位移仍被外层旋转转向。验算：Outer = yaw 90 + `L_o = (0,0,50)`、Inner = `(100,0,0)` ⇒ 准星 = `A + Q_o·L_i + L_o = (0,100,50)`（与 `ParentFixed` 下的链式结果同形）。
-12. **逐层语义**：`[Outer(FollowWeapon), Inner(ParentFixed)]` ⇒ 内层仍绕父空间 `A` 转，武器上的锚点会被内层旋转甩开；`[Outer(ParentFixed), Inner(FollowWeapon)]` ⇒ 内层绕武器上的 `A` 转。确认开关**不跨层传播**、**不污染锚点表**（`GetAnchorPosition` 读到的始终是 rest 值）。
+11. **两层都 `FollowWeapon`（同一锚点）**：合成仍是**绕武器局部点 `A` 的单一旋转** + 位移累加：`F(p) = R(p − A) + A + D`，内层位移仍被外层旋转转向。验算：沿用第 10 条 `A = (100,0,0)`，Inner 为纯位移（`Q_i = I`）、`L_i = (100,0,0)`，Outer = yaw 90 + `L_o = (0,0,50)` ⇒ 准星 = `A + Q_o·L_i + L_o = (100,100,50)`（与 `ParentFixed` 下的链式结果同形）。
+12. **逐层语义**：`[Outer(FollowWeapon), Inner(ParentFixed)]` ⇒ 内层仍按 `ParentFixed` 绕父空间 `A` 转；只有存在位移使武器上的该材料点离开 `A` 时，内层旋转才会把它绕 `A` 甩开（无位移时该点就在 `A` 上，旋转不动它）；`[Outer(ParentFixed), Inner(FollowWeapon)]` ⇒ 内层绕本层入空间里的 `A` 转。确认开关**不跨层传播**、**不污染锚点表**（`GetAnchorPosition` 读到的始终是 rest 值）。
 13. **纯位移层开关无影响**：`Q = I` 时 `L' = L + P − P = L`，两档逐位相同。
 14. **`bActive = false` + 任意 `AnchorMode`**：仍是 no-op（`Pivot = A` 或 `B − 0`，`Location = 0 + P − Q·P = 0`）。
 
 Blend（现状 plain blend，见 §4.1）：
 
-15. **过渡漂移可接受（回归项）**：把过渡 `Alpha` 停在 0.5，确认准星漂移在 ~0.01 cm 量级（实测 0.011 cm）；**不要求零漂移**。
+15. **过渡漂移可接受（回归项）**：两端都是全 `ParentFixed` Pose 时，把过渡 `Alpha` 停在 0.5，确认准星漂移在 ~0.01 cm 量级（实测 0.011 cm）；**不要求零漂移**。
 16. **中途换目标无跳变**：`SetTargetPose` 后 alpha 归零 ⇒ 输出 = 冻结快照；中途再换一次同样成立。
 17. **两种模式并存的 Pose**：过渡期间不保证任何钉点（现状如此）；只需确认 `Alpha = 0 / 1` 精确等于 From / To、中途连续。
-18. **锚点两球**：debug 的青球 = `OutputTransform·A`（该点此刻的真实位置）；黄球 = 锚点原位，永远不动。
+18. **锚点原位**：debug 只画黄球 = 锚点原位（父空间 `A`，不受位移/旋转影响）；位移后的位置暂不画。
 19. **Bob 相位连续性**（回归项）：把 `BlendInterpolationRate` / `BobInterpolationRate` 调大让平滑失效，从静止拉到满速移动，观察每帧位移变化是否始终远小于 1 个单位。写成 `Time × Frequency` 的旧实现在 `Time` 很大时每帧会跳好几个单位。
 
 > pinned blend（后备方案）的验证项（`X` = 原点回归、两端 `FollowWeapon` 精确 lerp、`ParentFixed` 零漂移、Auto 规则、显式覆盖）在启用时才需要，公式与预期值见 §4.1。
@@ -1017,7 +1018,7 @@ Blend（现状 plain blend，见 §4.1）：
 | `Jump` | JumpAnimator | 事件型（状态机） |
 | `Tilt` | TiltAnimator 或独立 Pose | 视设计 |
 | `ADS` + `SetSight` | 瞄准 Pose | ADS 就是换 Pose |
-| `ADSCorrection` | **废除**，由锚点（pivot）替代 | 不希望某个效果影响准星位置，就把准星位置配成该效果的 pivot，支点矫正让该点保持不动（锚点是父空间固定点，外层位移不会挪它）。平移类偏移仍然会有意挪动准星，瞄准 Pose 用更小的幅度 |
+| `ADSCorrection` | **废除**，由锚点（pivot）替代 | 不希望某个效果影响准星位置，就把准星位置配成该效果的 pivot，`ParentFixed` 支点矫正让**旋转**不动该父空间点（锚点是父空间固定点，外层位移不会挪它）；平移类偏移仍然会有意挪动准星，瞄准 Pose 用更小的幅度 |
 | `SetBase/SetRecoil/SetBob/SetSway` | Pose 切换 / Animator 的 `SetRecoil` / `SetStaticBob` / `SetSway` | 粒度变化 |
 | `InputVector/InputRotator` | `FWeaponAnimEvalSpec`（`InputVector` / `ControlRotationDelta`） | 组件统一收集 |
 | `WeaponRoot/Sight/CameraRoot` | 移除 | 组件只输出 Transform |
@@ -1057,7 +1058,7 @@ Blend（现状 plain blend，见 §4.1）：
 | 差距 | 状态 / 原因 |
 | --- | --- |
 | 开镜（ADS）整体没有进入 Context | **有意为之**：开镜 = Pose 切换，由 `SetTargetPose` 负责；旧 `ADSBaseRotation` / `ADSCurve` / `ADSAlpha` 不再需要 |
-| 准星落点补偿（旧 `ADSCorrection`） | **已废除**：锚点（pivot）就是替代品 —— 把准星位置配成该效果的 pivot，支点矫正让准星保持不动。**不需要** post-chain 钩子，也**不需要** `ADSAlignAnimator`。平移类偏移（ADS 摆位 / bob / sway / movement offset）仍然会有意挪动准星，瞄准 Pose 要用更小的幅度 |
+| 准星落点补偿（旧 `ADSCorrection`） | **已废除**：锚点（pivot）就是替代品 —— 把准星位置配成该效果的 pivot，`ParentFixed` 支点矫正让旋转不挪准星（`FollowWeapon` 与平移仍会挪）。**不需要** post-chain 钩子，也**不需要** `ADSAlignAnimator`。平移类偏移（ADS 摆位 / bob / sway / movement offset）仍然会有意挪动准星，瞄准 Pose 要用更小的幅度 |
 | 后坐的相机震动 / 力反馈 | **不做**：animator 只能输出 Transform，副作用需要组件提供第二条通道，而这条通道的设计还没定。等有设计再加 |
 | 非 Active/Target 的 Pose 不求值 | **已修**：`EvaluateAllPoses()` 全量常驻求值，不再有冻结状态 |
 | 过渡被打断时跳变 | **已修**：Blend 源改为冻结快照 |
@@ -1088,11 +1089,11 @@ Blend（现状 plain blend，见 §4.1）：
 - [x] 确认模块依赖：`TInstancedStruct` 在 5.6+ 属于 `CoreUObject`，无需额外模块；`CoreUObject` / `Engine` 改为 public 依赖；`Public/` 全部类型补 `WEAPONANIMPLUGIN_API`
 - [x] 运行时 animator 与事件接口缓存接通（`RuntimePoses` / `RebuildAnimatorCaches`）
 - [x] 实现 `UWeaponAnimatorBase` 的锚点矫正（基类 `Evaluate` 收尾，不拆 `FinalizeOutput`）—— **将被下面的锚点改造取代**
-- [x] **锚点改造**：支点解析从基类 `Evaluate` 搬到组件 `EvaluatePose`（`P_i = O_i⁻¹(A) − L_i`，基类只返回原始变换）。`BlendTransforms` 的 pivot-aware 方案当时评估后未启用，**现已定为正式方案（pinned blend）**，见 §4.1 与里程碑 5
+- [x] **锚点改造**：支点解析从基类 `Evaluate` 搬到组件 `EvaluatePose`（`P_i = O_i⁻¹(A) − L_i`，基类只返回原始变换）。`BlendTransforms` 的 pivot-aware 方案当时评估后未启用，pinned blend 目前仍是**后备方案、未启用**（见 §4.1）
 - [x] 实现 Pose Evaluate（仅链式相乘，靠前 = 更外层）
 - [x] 实现 Component Tick 驱动 + Blend + 输出
 - [x] `AssociatedAnimatorClass` 默认值验证（查 UHT / `TCppStructOps` 源码确认，无需编辑器实测）
-- [ ] 锚点查找缓存（可选）：只能缓存“锚点表 → 父空间点”的查表结果；**支点本身依赖外层链、每帧都变，不能缓存到 Animator**
+- [ ] 锚点查找缓存（可选）：只能缓存“锚点表 → 父空间点”的查表结果；**`ParentFixed` 支点依赖外层链、每帧都变，不能缓存到 Animator**
 
 ### 里程碑 2：迁移三个 Animator 验证接口 —— 已完成
 
@@ -1125,9 +1126,8 @@ Blend（现状 plain blend，见 §4.1）：
 - [x] `EWeaponAnchorMode`（`ParentFixed` / `FollowWeapon`）+ `FWeaponAnimatorParamsBase::AnchorMode`（默认 `ParentFixed` = 现行行为，存量资产零迁移）
 - [x] `UWeaponAnimatorBase`：`Init` 读入 `AnchorMode`，加 `GetAnchorMode()`（与 `AnchorName` / `bActive` 同构）
 - [x] `EvaluatePose`：支点取法分支（`FollowWeapon` 用入空间的 `A`，不回拉外层链、不减 `L_i`）
-- [x] debug 绘制：锚点原位（黄）+ 该点此刻的真实位置（青，= `OutputTransform·A`）+ 逐层支点（品红，**用支点自己的坐标**）
-- [x] 调试：`EvaluatePose` 写 `LayerPivots`（`#if WEAPONANIM_DEBUG`），`DrawDebugger` 画 rest（黄）/ 生效（青）/ 逐层支点（品红）
-- [x] 加载期校验补一条：`AnchorMode == FollowWeapon` 但无有效锚点 ⇒ Warning 一次
+- [x] debug 绘制：只画锚点原位（黄球 + 名字）；位移后位置与逐层旋转中心暂不绘制
+- [x] 加载期校验补一条：`AnchorMode == FollowWeapon` 且 `AnchorName == NAME_None`（无名锚点）⇒ 专用 Warning 一次；有名字但未命中由缺失锚点 Warning 覆盖
 - [ ] 编译 + 按 §5.4 第 9~19 条手算回归
 
 > **不在本里程碑**：pinned blend（`BlendPivotAnchor` / `BlendPivotMode` / `GetPoseBlendPivot` / `BlendTransforms(..., PivotPoint)`）是**后备方案**，需要 Pose 级显式配置，暂不实现；留档见 §4.1。
@@ -1140,10 +1140,10 @@ Blend（现状 plain blend，见 §4.1）：
 | --- | --- | --- |
 | 旋转合成方式 | 已定 | Animator 内部 FQuat 连乘，对外配置 FRotator |
 | 6 自由度曲线采样 | **已实现** | `UCurveTable` + 固定行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`（一张表 = 一个效果）；曲线只给**乘性形状**，幅度仍走手动原始值；时间域可选（`bIsNormalized`：归一化进度 / 真实秒数）；读表函数 `SampleCurveTransform` 放 `UWeaponAnimatorBase`；缺行 → 保留原始值 + Warning。详见 §4.6 |
-| 位移与旋转的合成位置 | **已改** | Animator 只产出原始 `(Q, L)`；支点解析（`P_i = O_i⁻¹(A_i) − L_i`）+ 链式相乘都在组件 `EvaluatePose` |
-| 锚点语义 | **已改（两档）** | 锚点是父空间里一个被命名的参考点，`AnchorMode` 决定旋转绕它的哪种位置发生：`ParentFixed`（默认，支点钉在父空间 `A`，`P_i = O_i⁻¹(A) − L_i`）/ `FollowWeapon`（支点骑在武器身上，`P_i = A`）。**两档都只补偿旋转、不补偿位移**——位移一定把武器上的锚点推离 `A`。数值无迁移（rest 时父空间点 = 武器局部点） |
-| 过渡 Blend 与锚点 | **后备方案，暂不启用** | 现状是 plain blend（location lerp + quat slerp），过渡期间准星漂移 ~0.01 cm（实测 0.011 cm），肉眼不可见、当前接受；两种 `AnchorMode` 并存时过渡期间不保证任何钉点。pinned blend 已推导完整、评估通过（残差 0），但需要 Pose 级**显式**声明 `BlendPivotAnchor` + `BlendPivotMode`，**配置繁琐且不好理解**；等真出现肉眼可见的过渡漂移再启用，届时直接按 §4.1 留档实现，不要重新推导 |
-| `bAnchorFollowsWeapon` | **已定：落地为 `EWeaponAnchorMode::FollowWeapon`** | 配在 `FWeaponAnimatorParamsBase::AnchorMode`，默认 `ParentFixed` = 现行行为；只影响 `EvaluatePose` 的支点取法与 Blend 的 `X`；逐层生效、不污染锚点表、链级跟随 ≡ 逐层都开 |
+| 位移与旋转的合成位置 | **已改** | Animator 只产出原始 `(Q, L)`；支点解析（`ParentFixed: P_i = O_i⁻¹(A_i) − L_i`；`FollowWeapon: P_i = A_i`）+ 链式相乘都在组件 `EvaluatePose` |
+| 锚点语义 | **已改（两档）** | 锚点是父空间里一个被命名的参考点，`AnchorMode` 决定旋转绕它的哪种位置发生：`ParentFixed`（默认，支点钉在父空间 `A`，`P_i = O_i⁻¹(A) − L_i`）/ `FollowWeapon`（直接用锚点 rest 坐标作为本层入空间支点，`P_i = A`，不回拉外层链、不减 `L_i`；只有内层链不位移该锚点时 `P_i = A` 才精确等于武器该材料点在本层入空间的坐标，否则 `P_i` 与该坐标相差内层位移 `Δ`，经本层旋转后材料点输出偏移 ≈ `|Δ| × 本层旋转角`（逐层支点偏差，不是链级误差）；全 FollowWeapon 同锚点链级合成仍为 `F(p) = R(p − A) + A + D`，rest 材料点 `A` 的像为 `A + D`）。**两档都只补偿旋转、不补偿位移**——位移一定把武器上的锚点推离 `A`。数值无迁移（rest 时父空间点 = 武器局部点） |
+| 过渡 Blend 与锚点 | **后备方案，暂不启用** | 现状是 plain blend（location lerp + quat slerp），过渡期间准星漂移 ~0.01 cm（全 `ParentFixed` 两端实测 0.011 cm），肉眼不可见、当前接受；两种 `AnchorMode` 并存时过渡期间不保证任何钉点。pinned blend 已推导完整、评估通过（残差 0），但需要 Pose 级**显式**声明 `BlendPivotAnchor` + `BlendPivotMode`，**配置繁琐且不好理解**；等真出现肉眼可见的过渡漂移再启用，届时直接按 §4.1 留档实现，不要重新推导 |
+| `bAnchorFollowsWeapon` | **已定：落地为 `EWeaponAnchorMode::FollowWeapon`** | 配在 `FWeaponAnimatorParamsBase::AnchorMode`，默认 `ParentFixed` = 现行行为；只影响 `EvaluatePose` 的支点取法（pinned blend 未启用，当前不影响 Blend）；逐层生效、不污染锚点表、链级跟随 ≡ 逐层都开 |
 | 锚点读数 | **只用于 debug** | 锚点原位永远不动；调试绘制给出原位与**该点此刻的真实位置**（`OutputTransform·A`）。不做公开 API |
 | BP 破坏性变更 | 待处理 | `UWeaponAnimatorBase::Evaluate`（BlueprintCallable）今后只返回本层原始变换；直接调它拿“最终武器变换”的蓝图需要改 |
 | 链式顺序依赖 | 已定 | 数组靠前 = 更外层；靠前者旋转会带动靠后者位移（二阶量），大幅旋转放根上 |
@@ -1161,11 +1161,11 @@ Blend（现状 plain blend，见 §4.1）：
 | 锚点未命中静默退化 | 已修 | 加载期收集缺失锚点名，去重后统一 Warning |
 | 默认值两套真值 | 已修 | profile struct 的成员初始化器是唯一来源 |
 | 公开头导出宏 / 模块依赖可见性 | 已修 | `Public/` 全部类型带 `WEAPONANIMPLUGIN_API`；`CoreUObject` / `Engine` 改 public 依赖，删掉 `Slate` / `SlateCore` |
-| 锚点帧空间误差 | **已解决** | 改造前锚点是根空间常量、效果在链中逐层内嵌，外层位移会把支点带走（实测：ADS 摆位 + roll 会让准星偏 ~1 单位）。现在支点按外层链解析（`P_i = O_i⁻¹(A_i) − L_i`），支点恒为父空间的 `A` |
+| 锚点帧空间误差 | **已解决（ParentFixed）** | 改造前锚点是根空间常量、效果在链中逐层内嵌，外层位移会把支点带走（实测：ADS 摆位 + roll 会让准星偏 ~1 单位）。现在 `ParentFixed` 支点按外层链解析（`P_i = O_i⁻¹(A_i) − L_i`），旋转中心恒为父空间的 `A`；`FollowWeapon` 是有意换成层内支点，精度条件见 §3.2 |
 | `FWeaponAnimEvalSpec` 反依赖组件 | **已消除** | Animator 不再解析锚点，`WeaponAnimatorBase.cpp` 不需要反向 include 组件；`Spec.AnimComponent` 保留仅为回指 Owner |
-| 位移随旋转转动 | 已改 | 位移在入空间生效，会被**外层**旋转带动；`ParentFixed` 先平移再绕父空间锚点旋转，`FollowWeapon` 先绕武器上的锚点旋转再平移；旧组件 Base 数值不能直接照搬 |
+| 位移随旋转转动 | 已改 | 位移在入空间生效，会被**外层**旋转带动；`ParentFixed` 先平移再绕父空间锚点旋转，`FollowWeapon` 先绕本层入空间里的 `A` 旋转再平移；旧组件 Base 数值不能直接照搬 |
 | Pivot 坐标在多个 Animator 间重复 | 已解决 | 改为资产级命名锚点表 `UWeaponAnimDefinition::Anchors` + Animator 的 `FName AnchorName`；params 只存名字，坐标与 Poses 一起存在资产里 |
-| 瞄具平移补偿（原 ADSCorrection） | **已废除** | 锚点（pivot）就是替代品：把准星位置配成该效果的 pivot，支点矫正让该点保持不动（`ParentFixed` 保证旋转不动它，`FollowWeapon` 让锚点跟着枪走）。平移类偏移（ADS 摆位 / bob / kick offset）仍然会有意挪动准星，瞄准 Pose 用更小的幅度 |
+| 瞄具平移补偿（原 ADSCorrection） | **已废除** | 锚点（pivot）就是替代品：把准星位置配成该效果的 pivot，支点矫正让该点保持不动（`ParentFixed` 保证旋转不动它，`FollowWeapon` 把旋转中心改到本层入空间的 `A`）。平移类偏移（ADS 摆位 / bob / kick offset）仍然会有意挪动准星，瞄准 Pose 用更小的幅度 |
 | 后坐镜头震动 / 力反馈播放 | **不做** | 组件只输出 Transform；副作用通道的设计还没定，等有设计再加 |
 | Animator 事件族接口 | 已定 | 能力接口（Fire / Jump / Tilt），纯 native；组件加载时缓存接口列表，运行期零 Cast |
 | 查询方法归属 | 只留纯状态查询 | `GetTiltDirection` / `GetJumpState` 用 `UFUNCTION(BlueprintPure)`；给外部消费者用的 getter 全部删除（组件层没有通道） |

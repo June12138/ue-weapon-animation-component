@@ -81,8 +81,6 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 	// Every pose needs animators and a unique, non-empty name
 	TSet<FName> PoseNames;
 	TSet<FName> MissingAnchors;
-	/** Anchors referenced by a FollowWeapon layer: the mode is a no-op without a usable anchor */
-	TSet<FName> FollowWithoutAnchor;
 	bool bFollowWithoutAnchorUnnamed = false;
 
 	for (int32 PoseIndex = 0; PoseIndex < Poses.Num(); ++PoseIndex)
@@ -124,23 +122,18 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 			// once instead of paying for a warning every frame
 			const bool bAnchorNamed = !ParamsBase->AnchorName.IsNone();
 			const bool bAnchorKnown = bAnchorNamed && Anchors.Contains(ParamsBase->AnchorName);
+			// Unnamed anchors are the normal "no pivot" case, so only a named typo is reported here
 			if (bAnchorNamed && !bAnchorKnown)
 			{
 				MissingAnchors.Add(ParamsBase->AnchorName);
 			}
 
-			// FollowWeapon without a usable anchor behaves exactly like ParentFixed without one
-			// (rotation about the layer's own origin), so the mode would silently do nothing
-			if (ParamsBase->AnchorMode == EWeaponAnchorMode::FollowWeapon && !bAnchorKnown)
+			// FollowWeapon without an AnchorName behaves exactly like ParentFixed without one
+			// (rotation about the layer's own origin), so the mode would silently do nothing.
+			// A named anchor that is missing from the table is already covered by MissingAnchors.
+			if (ParamsBase->AnchorMode == EWeaponAnchorMode::FollowWeapon && ParamsBase->AnchorName.IsNone())
 			{
-				if (bAnchorNamed)
-				{
-					FollowWithoutAnchor.Add(ParamsBase->AnchorName);
-				}
-				else
-				{
-					bFollowWithoutAnchorUnnamed = true;
-				}
+				bFollowWithoutAnchorUnnamed = true;
 			}
 
 			UClass* AnimatorClass = ParamsBase->AssociatedAnimatorClass.Get();
@@ -190,13 +183,6 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 		UE_LOG(LogWeaponAnimComponent, Warning,
 			TEXT("%s: anchor '%s' is referenced by a pose but is not in the anchor table (Anchors / AnimDefinition->Anchors); those animators rotate about the origin"),
 			*GetName(), *MissingAnchor.ToString());
-	}
-
-	for (const FName& UselessAnchor : FollowWithoutAnchor)
-	{
-		UE_LOG(LogWeaponAnimComponent, Warning,
-			TEXT("%s: AnchorMode is FollowWeapon with anchor '%s', which is not in the anchor table; the mode has no effect and the animator rotates about the origin"),
-			*GetName(), *UselessAnchor.ToString());
 	}
 
 	if (bFollowWithoutAnchorUnnamed)
@@ -321,9 +307,8 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 	// The chain is built from the outside in: the first animator in the array is the outermost
 	// (final parent) transform, and every following animator is nested inside it.
 	//
-	// The pivot of a layer depends on the layers around it, so it cannot be resolved inside the
-	// animator: the component does it here, while it chains the pose. How it is resolved is the
-	// layer's AnchorMode:
+	// The pivot of a layer is resolved from the anchor table by the component while it chains the
+	// pose, not inside the animator. How it is resolved is the layer's AnchorMode:
 	//
 	//   ParentFixed   Outer  = the chain of the layers evaluated so far (the outer ones)
 	//                 Anchor = the anchor in the parent space, i.e. in the space the final result
@@ -335,11 +320,15 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 	//                          displacement, and the pivot has to move with it, so the anchor is not
 	//                          dragged along by the displacement.
 	//
-	//   FollowWeapon  Pivot  = the anchor in this layer's own input space (the weapon rest space)
-	//
-	//                          Nothing is pulled back through Outer and nothing is subtracted: the
-	//                          rotation happens around the weapon's own point, so it rides the outer
-	//                          layers and this layer's displacement instead of staying on screen.
+	//   FollowWeapon  Pivot  = the anchor's rest-space coordinates used directly in this layer's
+	//                          input space: nothing is pulled back through Outer and nothing is
+	//                          subtracted. Per layer, the pivot is exact only when the inner chain
+	//                          does not displace that anchor point; otherwise it deviates from the
+	//                          weapon's material point by about inner displacement times this
+	//                          layer's rotation angle (a per-layer pivot deviation, not a
+	//                          chain-level output error: with every layer FollowWeapon on the same
+	//                          anchor the chain composes to F(p) = R(p - A) + A + D, so the rest
+	//                          point A maps to A + D and rotation adds no extra swing).
 	//
 	// Neither mode compensates displacement: an offset always moves the weapon's anchor point.
 	FTransform Outer = FTransform::Identity;
@@ -369,18 +358,6 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 			Pivot = bFollowWeapon
 				? Anchor
 				: Outer.InverseTransformPosition(Anchor) - Raw.GetLocation();
-
-#if WEAPONANIM_DEBUG
-			// The pivot as the math defines it, in the layer's own input space: a FollowWeapon
-			// layer pivots around the weapon's own point, a ParentFixed layer around the point
-			// that compensates its displacement (the anchor pulled back through the outer chain).
-			// Drawn with these raw coordinates on purpose: pushing them through the outer chain
-			// would move them with the outer layers' displacement, which is not what the pivot is.
-			if (PoseIndex == TargetPoseIndex)
-			{
-				LayerPivots.Add(Pivot);
-			}
-#endif
 		}
 
 		// Rotate around the pivot instead of around the origin: L' = L + P - Q*P
@@ -415,11 +392,6 @@ void UWeaponAnimComponent::EvaluateAllPoses()
 	// RuntimePoses and PoseOutputs are always sized together in BuildRuntimeAnimators; iterating
 	// the outputs keeps the indexing in bounds even if that ever drifts
 	EvalSpec.AnimComponent = this;
-
-#if WEAPONANIM_DEBUG
-	// Filled per frame by EvaluatePose for the target pose only
-	LayerPivots.Reset();
-#endif
 
 	for (int32 PoseIndex = 0; PoseIndex < PoseOutputs.Num(); ++PoseIndex)
 	{
@@ -717,37 +689,15 @@ void UWeaponAnimComponent::DrawDebugger()
 	const FRotator OriginRotation = OriginTransform.Rotator();
 	DrawDebugCoordinateSystem(World, OriginLocation, OriginRotation, DebugAxisLength);
 
-	// Legend, because the three spheres mean different things
-	DrawDebugString(World, OriginLocation,
-		TEXT("yellow = anchor at rest | cyan = that point right now | magenta = layer pivot"),
-		nullptr, FColor::White, 0.f);
-
 	for (const TPair<FName, FVector>& Anchor : Anchors)
 	{
-		// The anchor at rest: a fixed point in the parent space. Nothing can drag it along.
+		// The anchor at rest: a fixed point in the parent space that never moves.
 		const FVector AnchorWorldPosition = OriginTransform.TransformPosition(Anchor.Value);
 		DrawDebugSphere(World, AnchorWorldPosition, DebugAnchorRadius, DebugAnchorSegments,
 			FColor::Yellow, false, -1.f, 0, DebugAnchorThickness);
 
-		// Where that point really is this frame: the whole pose output applied to it, so the
-		// offsets push it and the rotations carry it around.
-		const FVector EffectiveWorldPosition =
-			OriginTransform.TransformPosition(OutputTransform.TransformPosition(Anchor.Value));
-		DrawDebugSphere(World, EffectiveWorldPosition, DebugAnchorRadius, DebugAnchorSegments,
-			FColor::Cyan, false, -1.f, 0, DebugAnchorThickness);
-		DrawDebugLine(World, AnchorWorldPosition, EffectiveWorldPosition, FColor::Cyan, false, -1.f, 0, DebugAnchorThickness);
-
 		const FString AnchorLabel = Anchor.Key.ToString();
 		DrawDebugString(World, AnchorWorldPosition, AnchorLabel, nullptr, FColor::Yellow, 0.f);
-	}
-
-	// The pivot of every anchored layer of the target pose, in the layer's own input space: a
-	// FollowWeapon layer pivots around the weapon's own point (on the yellow anchor), a
-	// ParentFixed layer around the point that compensates its displacement (offset from it).
-	for (const FVector& LayerPivot : LayerPivots)
-	{
-		DrawDebugSphere(World, OriginTransform.TransformPosition(LayerPivot), DebugAnchorRadius,
-			DebugAnchorSegments, FColor::Magenta, false, -1.f, 0, DebugAnchorThickness);
 	}
 }
 #endif

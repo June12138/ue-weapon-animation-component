@@ -87,9 +87,13 @@ protected:
 	FName AnchorName;
 
 	/**
-	 * Resolved from the params at Init. Read by the component to pick the pivot of this layer:
-	 * ParentFixed keeps it on the anchor in the parent space, FollowWeapon puts it on the weapon's
-	 * own point. The animator itself never uses it.
+	 * Resolved from the params at Init. Read by the component to pick this layer's pivot:
+	 * ParentFixed keeps the pivot on the anchor fixed in the parent space; FollowWeapon uses the
+	 * anchor's rest-space coordinates directly in this layer's input space (no pull-back through
+	 * the outer chain, no subtraction of this layer's displacement), so the pivot is exact only
+	 * when the inner chain does not displace that anchor point and otherwise deviates from the
+	 * weapon's material point by about the inner displacement times this layer's rotation angle.
+	 * Neither mode compensates displacement. The animator itself never uses it.
 	 */
 	EWeaponAnchorMode AnchorMode = EWeaponAnchorMode::ParentFixed;
 

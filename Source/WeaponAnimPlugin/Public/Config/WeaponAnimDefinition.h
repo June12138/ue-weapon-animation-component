@@ -34,9 +34,12 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
 /**
  * Animation config asset: a set of pose entries plus the anchor table they reference.
  *
- * The anchors are points in the parent space (the space the pose output ends up in). They are
- * pulled back into each animator's space while the pose is chained, so the rotation of an
- * animator happens around the anchor and the anchor itself stays where it is.
+ * The anchors are points in the parent space (the space the pose output ends up in). How each
+ * animator uses them is selected by its AnchorMode: ParentFixed pulls the anchor back through the
+ * outer chain so the rotation pivots around the parent-space anchor; FollowWeapon uses the
+ * anchor's rest-space coordinates directly in the layer's input space, which reduces the swing but
+ * does not pin the anchor: the per-layer pivot is exact only when the inner chain does not
+ * displace that point. Neither mode compensates displacement.
  *
  * Pure data, used as a read-only template by UWeaponAnimComponent::LoadAnimDefinition.
  */

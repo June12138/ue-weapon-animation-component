@@ -118,12 +118,15 @@ public:
 	 * Effective anchor table in the parent space (the space the pose output ends up in).
 	 *
 	 * An anchor is a named reference point; every animator decides with its AnchorMode how its
-	 * rotation pivots around it. ParentFixed (the default) keeps the pivot on the anchor in the
-	 * parent space, so a rotation never moves the point the anchor marks (the crosshair, for
-	 * example); FollowWeapon puts the pivot on the weapon's own point, so the rotation never swings
-	 * that point. Neither mode compensates displacement: the offsets of the animators still move
-	 * the weapon - the anchor itself stays where it is, but everything riding the weapon is
-	 * pushed away from it.
+	 * rotation pivots around it. ParentFixed (the default) keeps the pivot on the anchor fixed in
+	 * the parent space, so a rotation always happens around that parent-space point (the
+	 * crosshair, for example). FollowWeapon uses the anchor's rest-space coordinates directly in
+	 * the layer's input space (no pull-back through the outer chain, no displacement subtraction):
+	 * it reduces the swing, but the per-layer pivot is exact only when the inner chain does not
+	 * displace that anchor point and otherwise deviates from the weapon's material point by about
+	 * the inner displacement times this layer's rotation angle; the anchor is no longer a fixed
+	 * parent-space reference. Neither mode compensates displacement: the offsets of the animators
+	 * still move the weapon.
 	 *
 	 * Loaded from AnimDefinition::Anchors when an asset is set (the asset is the authoring
 	 * source); otherwise the inline table below is used as-is. The table stays mutable at
@@ -139,10 +142,11 @@ public:
 	// --- debug ---
 	/**
 	 * Attaches the debug drawer and keeps drawing, from now on until DetachDebugger is called:
-	 * every anchor of Anchors at rest (yellow), the same point right now (cyan) and the pivot of
-	 * every anchored layer of the target pose (magenta). All of them are parent-space points, so
-	 * they are drawn in the frame of OriginComponent: its SocketName socket when that socket
-	 * exists (this is what makes skeletal mesh sockets work), the component transform otherwise.
+	 * every anchor of Anchors at its rest position in the parent space (yellow sphere + name).
+	 * The displaced position and the per-layer rotation centres are not drawn for now. The anchors
+	 * are parent-space points, so they are drawn in the frame of OriginComponent: its SocketName
+	 * socket when that socket exists (this is what makes skeletal mesh sockets work), the component
+	 * transform otherwise.
 	 *
 	 * Editor builds only (WEAPONANIM_DEBUG); outside the editor both calls are no-ops.
 	 */
@@ -201,8 +205,10 @@ private:
 	 * The pivot of every layer is resolved here (see the design doc), following that layer's
 	 * AnchorMode: ParentFixed pulls the parent-space anchor back through the already evaluated
 	 * outer chain and subtracts this layer's own displacement, so the pivot stays on the anchor in
-	 * the parent space; FollowWeapon uses the anchor in this layer's own input space, so the pivot
-	 * rides everything that moved the weapon.
+	 * the parent space; FollowWeapon uses the anchor's rest-space coordinates directly in this
+	 * layer's input space (no pull-back, no subtraction), exact only when the inner chain does not
+	 * displace that anchor point and otherwise deviating from the weapon's material point by about
+	 * the inner displacement times this layer's rotation angle.
 	 */
 	FTransform EvaluatePose(int32 PoseIndex);
 	/**
@@ -241,13 +247,6 @@ private:
 	TWeakObjectPtr<USceneComponent> DebuggerOriginComponent;
 	/** Socket of DebuggerOriginComponent used as the debug frame while it exists */
 	FName DebuggerSocketName = NAME_None;
-	/**
-	 * The pivot of every anchored layer of the target pose, filled by EvaluatePose while the pose
-	 * is chained. Drawing only, in the layer's own input space: a FollowWeapon layer contributes
-	 * the weapon's own point (the anchor's coordinates), a ParentFixed layer the point that
-	 * compensates its displacement.
-	 */
-	TArray<FVector> LayerPivots;
 #endif
 
 	/** Visits every runtime animator and caches the capability interfaces it implements */
