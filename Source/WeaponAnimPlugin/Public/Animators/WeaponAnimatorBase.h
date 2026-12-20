@@ -65,12 +65,12 @@ public:
 	FName GetAnchorName() const { return AnchorName; }
 
 	/**
-	 * How the component resolves this animator's pivot from the anchor, resolved from the params
-	 * at Init.
+	 * Whether this animator's displacement updates the shared global anchor displacement handed to
+	 * later layers, resolved from the params at Init.
 	 *
 	 * Read by the component while it chains the pose; the animator itself never uses it.
 	 */
-	EWeaponAnchorMode GetAnchorMode() const { return AnchorMode; }
+	bool GetAnchorDisplacement() const { return bAnchorDisplacement; }
 
 	/**
 	 * Clears this animator's runtime state (kick, phase, smoothed offsets) and leaves the params
@@ -87,15 +87,11 @@ protected:
 	FName AnchorName;
 
 	/**
-	 * Resolved from the params at Init. Read by the component to pick this layer's pivot:
-	 * ParentFixed keeps the pivot on the anchor fixed in the parent space; FollowWeapon uses the
-	 * anchor's rest-space coordinates directly in this layer's input space (no pull-back through
-	 * the outer chain, no subtraction of this layer's displacement), so the pivot is exact only
-	 * when the inner chain does not displace that anchor point and otherwise deviates from the
-	 * weapon's material point by about the inner displacement times this layer's rotation angle.
-	 * Neither mode compensates displacement. The animator itself never uses it.
+	 * Resolved from the params at Init. Read by the component to decide whether this layer's
+	 * displacement updates the shared global anchor displacement for later layers. The animator
+	 * itself never uses it.
 	 */
-	EWeaponAnchorMode AnchorMode = EWeaponAnchorMode::ParentFixed;
+	bool bAnchorDisplacement = false;
 
 	/**
 	 * False mutes this layer: the subclass still runs every frame (its state keeps integrating and

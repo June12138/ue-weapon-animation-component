@@ -94,6 +94,14 @@ public:
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = "WeaponAnim")
 	FTransform OutputTransform;
 
+	/**
+	 * Global anchor displacement for this frame: blended between the transition source and the
+	 * target pose with the same alpha as OutputTransform. Every anchor's current position is
+	 * Anchors[name] + OutputAnchorDisplacement. Derived read-only readout; it drives nothing.
+	 */
+	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = "WeaponAnim")
+	FVector OutputAnchorDisplacement = FVector::ZeroVector;
+
 	// --- gameplay events, broadcast to every animator of every pose ---
 	/**
 	 * One shot.
@@ -117,16 +125,13 @@ public:
 	/**
 	 * Effective anchor table in the parent space (the space the pose output ends up in).
 	 *
-	 * An anchor is a named reference point; every animator decides with its AnchorMode how its
-	 * rotation pivots around it. ParentFixed (the default) keeps the pivot on the anchor fixed in
-	 * the parent space, so a rotation always happens around that parent-space point (the
-	 * crosshair, for example). FollowWeapon uses the anchor's rest-space coordinates directly in
-	 * the layer's input space (no pull-back through the outer chain, no displacement subtraction):
-	 * it reduces the swing, but the per-layer pivot is exact only when the inner chain does not
-	 * displace that anchor point and otherwise deviates from the weapon's material point by about
-	 * the inner displacement times this layer's rotation angle; the anchor is no longer a fixed
-	 * parent-space reference. Neither mode compensates displacement: the offsets of the animators
-	 * still move the weapon.
+	 * Anchors are named reference points. During a pose evaluation every layer reads the current
+	 * anchor position uniformly: Anchors[AnchorName] + the global anchor displacement accumulated
+	 * from earlier layers; the component resolves that into the layer's pivot around a parent-space
+	 * fixed point. A layer's bAnchorDisplacement switch only decides whether its own displacement
+	 * updates that shared global displacement for later layers (all anchors translate together); it
+	 * never changes how the layer itself reads the anchor. Rotation is compensated around the
+	 * current anchor; displacement is not compensated.
 	 *
 	 * Loaded from AnimDefinition::Anchors when an asset is set (the asset is the authoring
 	 * source); otherwise the inline table below is used as-is. The table stays mutable at
@@ -142,10 +147,10 @@ public:
 	// --- debug ---
 	/**
 	 * Attaches the debug drawer and keeps drawing, from now on until DetachDebugger is called:
-	 * every anchor of Anchors at its rest position in the parent space (yellow sphere + name).
-	 * The displaced position and the per-layer rotation centres are not drawn for now. The anchors
-	 * are parent-space points, so they are drawn in the frame of OriginComponent: its SocketName
-	 * socket when that socket exists (this is what makes skeletal mesh sockets work), the component
+	 * every anchor of Anchors at its rest position in the parent space (yellow sphere + name) and
+	 * at its displaced position Anchor + OutputAnchorDisplacement (cyan sphere). The anchors are
+	 * parent-space points, so they are drawn in the frame of OriginComponent: its SocketName socket
+	 * when that socket exists (this is what makes skeletal mesh sockets work), the component
 	 * transform otherwise.
 	 *
 	 * Editor builds only (WEAPONANIM_DEBUG); outside the editor both calls are no-ops.
@@ -164,6 +169,8 @@ private:
 
 	/** Output of every pose for the current frame, filled by EvaluateAllPoses */
 	TArray<FTransform> PoseOutputs;
+	/** Final global anchor displacement of every pose for the current frame, parallel to PoseOutputs */
+	TArray<FVector> PoseAnchorDisplacements;
 
 	bool bAnimatorsBuilt = false;
 	bool bWarnedNotInitialized = false;
@@ -180,17 +187,23 @@ private:
 	 * live output of ActivePoseIndex is what makes switching again mid-transition seamless.
 	 */
 	FTransform TransitionFromTransform = FTransform::Identity;
+	/**
+	 * Anchor displacement frozen when the current transition started, blended with the same alpha
+	 * as TransitionFromTransform so switching again mid-transition continues from what is on
+	 * screen.
+	 */
+	FVector TransitionFromAnchorDisplacement = FVector::ZeroVector;
 	void TransitPose(float DeltaTime);
 	/**
 	 * Blends two transforms.
 	 *
-	 * Location is lerped and rotation slerped (no clip curve, alpha is passed in already).
-	 * Note: a pivot-aware variant (decompose around the weapon-space aim point and blend
-	 * "rotation around pivot" + "pivot image" separately) would keep the anchor exactly fixed
-	 * during a transition; it was measured (~0.01 cm of drift with the plain blend) and left out
-	 * on purpose. If the drift ever becomes visible, revisit Docs/Tech §4.1.
+	 * Location is lerped and rotation slerped (no clip curve, alpha is passed in already). The
+	 * residual anchor drift during a transition (~0.01 cm measured) is accepted; the global anchor
+	 * displacement is blended separately by BlendAnchorDisplacements.
 	 */
 	static FTransform BlendTransforms(const FTransform& From, const FTransform& To, float Alpha);
+	/** Blends two global anchor displacements with the same alpha rules as BlendTransforms */
+	static FVector BlendAnchorDisplacements(const FVector& From, const FVector& To, float Alpha);
 	/**
 	 * Looks an anchor up in the table.
 	 *
@@ -202,15 +215,13 @@ private:
 	/**
 	 * Evaluates one pose entry, chaining its animators (earlier = outer).
 	 *
-	 * The pivot of every layer is resolved here (see the design doc), following that layer's
-	 * AnchorMode: ParentFixed pulls the parent-space anchor back through the already evaluated
-	 * outer chain and subtracts this layer's own displacement, so the pivot stays on the anchor in
-	 * the parent space; FollowWeapon uses the anchor's rest-space coordinates directly in this
-	 * layer's input space (no pull-back, no subtraction), exact only when the inner chain does not
-	 * displace that anchor point and otherwise deviating from the weapon's material point by about
-	 * the inner displacement times this layer's rotation angle.
+	 * The component keeps a single per-frame global anchor displacement D, initially zero; every
+	 * layer reads Anchors[AnchorName] + D and resolves its pivot around that parent-space point:
+	 * Pivot = Outer^-1(Anchors[AnchorName] + D) - L. The layer's own bAnchorDisplacement switch only
+	 * decides whether its parent-space displacement is added to D for later layers, and that update
+	 * is not gated on the anchor lookup. OutAnchorDisplacement receives the final D of the pose.
 	 */
-	FTransform EvaluatePose(int32 PoseIndex);
+	FTransform EvaluatePose(int32 PoseIndex, FVector& OutAnchorDisplacement);
 	/**
 	 * Evaluates every pose exactly once and caches the results. Must not be called twice in the
 	 * same frame: evaluating a pose twice advances its stateful animators at double speed.
@@ -218,6 +229,8 @@ private:
 	void EvaluateAllPoses();
 	/** Output of one pose from the last EvaluateAllPoses call; identity for an invalid index */
 	FTransform GetPoseOutput(int32 PoseIndex) const;
+	/** Anchor displacement of one pose from the last EvaluateAllPoses call; zero for an invalid index */
+	FVector GetPoseAnchorDisplacement(int32 PoseIndex) const;
 	/** Instantiates RuntimePoses from the params in Poses and validates them */
 	void BuildRuntimeAnimators();
 	/** Warns once when an event arrives before the animators exist, and reports whether to proceed */

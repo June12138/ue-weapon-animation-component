@@ -77,11 +77,11 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 	RuntimePoses.Reset();
 	RuntimePoses.SetNum(Poses.Num());
 	PoseOutputs.Init(FTransform::Identity, Poses.Num());
+	PoseAnchorDisplacements.Init(FVector::ZeroVector, Poses.Num());
 
 	// Every pose needs animators and a unique, non-empty name
 	TSet<FName> PoseNames;
 	TSet<FName> MissingAnchors;
-	bool bFollowWithoutAnchorUnnamed = false;
 
 	for (int32 PoseIndex = 0; PoseIndex < Poses.Num(); ++PoseIndex)
 	{
@@ -119,21 +119,14 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 
 			// Anchors are resolved by name on every evaluation and an unknown name silently
 			// degrades to "rotate about the origin", so collect the typos here and report them
-			// once instead of paying for a warning every frame
+			// once instead of paying for a warning every frame. An unnamed anchor is the normal
+			// "no pivot" case. Note: bAnchorDisplacement is independent of the anchor lookup, so
+			// it never needs a warning here.
 			const bool bAnchorNamed = !ParamsBase->AnchorName.IsNone();
 			const bool bAnchorKnown = bAnchorNamed && Anchors.Contains(ParamsBase->AnchorName);
-			// Unnamed anchors are the normal "no pivot" case, so only a named typo is reported here
 			if (bAnchorNamed && !bAnchorKnown)
 			{
 				MissingAnchors.Add(ParamsBase->AnchorName);
-			}
-
-			// FollowWeapon without an AnchorName behaves exactly like ParentFixed without one
-			// (rotation about the layer's own origin), so the mode would silently do nothing.
-			// A named anchor that is missing from the table is already covered by MissingAnchors.
-			if (ParamsBase->AnchorMode == EWeaponAnchorMode::FollowWeapon && ParamsBase->AnchorName.IsNone())
-			{
-				bFollowWithoutAnchorUnnamed = true;
 			}
 
 			UClass* AnimatorClass = ParamsBase->AssociatedAnimatorClass.Get();
@@ -172,6 +165,7 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 	PoseTransitionAlpha = 1.f;
 	bIsTransitioning = false;
 	TransitionFromTransform = FTransform::Identity;
+	TransitionFromAnchorDisplacement = FVector::ZeroVector;
 
 	if (ActivePoseIndex == INDEX_NONE)
 	{
@@ -183,13 +177,6 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 		UE_LOG(LogWeaponAnimComponent, Warning,
 			TEXT("%s: anchor '%s' is referenced by a pose but is not in the anchor table (Anchors / AnimDefinition->Anchors); those animators rotate about the origin"),
 			*GetName(), *MissingAnchor.ToString());
-	}
-
-	if (bFollowWithoutAnchorUnnamed)
-	{
-		UE_LOG(LogWeaponAnimComponent, Warning,
-			TEXT("%s: AnchorMode is FollowWeapon without an AnchorName; the mode has no effect and those animators rotate about the origin"),
-			*GetName());
 	}
 
 	bAnimatorsBuilt = true;
@@ -302,35 +289,21 @@ int32 UWeaponAnimComponent::FindPoseIndex(FName PoseName) const
 	return INDEX_NONE;
 }
 
-FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
+FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex, FVector& OutAnchorDisplacement)
 {
 	// The chain is built from the outside in: the first animator in the array is the outermost
 	// (final parent) transform, and every following animator is nested inside it.
 	//
-	// The pivot of a layer is resolved from the anchor table by the component while it chains the
-	// pose, not inside the animator. How it is resolved is the layer's AnchorMode:
-	//
-	//   ParentFixed   Outer  = the chain of the layers evaluated so far (the outer ones)
-	//                 Anchor = the anchor in the parent space, i.e. in the space the final result
-	//                          lives in
-	//                 Pivot  = Anchor pulled back through Outer, minus the layer's own displacement
-	//
-	//                          The subtraction of the displacement is what keeps the pivot on the
-	//                          anchor in the parent space: the animator moves the weapon by its
-	//                          displacement, and the pivot has to move with it, so the anchor is not
-	//                          dragged along by the displacement.
-	//
-	//   FollowWeapon  Pivot  = the anchor's rest-space coordinates used directly in this layer's
-	//                          input space: nothing is pulled back through Outer and nothing is
-	//                          subtracted. Per layer, the pivot is exact only when the inner chain
-	//                          does not displace that anchor point; otherwise it deviates from the
-	//                          weapon's material point by about inner displacement times this
-	//                          layer's rotation angle (a per-layer pivot deviation, not a
-	//                          chain-level output error: with every layer FollowWeapon on the same
-	//                          anchor the chain composes to F(p) = R(p - A) + A + D, so the rest
-	//                          point A maps to A + D and rotation adds no extra swing).
-	//
-	// Neither mode compensates displacement: an offset always moves the weapon's anchor point.
+	// A single global anchor displacement D (parent space) is passed along the chain. Every layer
+	// reads its anchor at Anchors[Name] + D and pivots around that parent-space point:
+	//   Pivot = Outer^-1(Anchors[Name] + D) - L  ->  L' = L + P - Q*P
+	// The layer's own switch never affects its read; it only decides whether this layer's
+	// parent-space displacement (Outer.TransformVector(L)) is added to D for later layers. All
+	// anchors move together with D, and the update is independent of whether AnchorName resolves.
+	// Neither rotation nor the switch compensates displacement: an offset still moves the weapon.
+	FVector AnchorDisplacement = FVector::ZeroVector;
+	OutAnchorDisplacement = FVector::ZeroVector;
+
 	FTransform Outer = FTransform::Identity;
 
 	if (!RuntimePoses.IsValidIndex(PoseIndex))
@@ -348,16 +321,19 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 		// The animator produces its own local transform only; the pivot is applied here.
 		const FTransform Raw = Animator->Evaluate(EvalSpec);
 
-		// Without a usable anchor both modes degrade to "rotate about this layer's own origin".
+		// Read the current anchor state before this layer updates D; without a usable anchor the
+		// layer has no pivot and rotates about its own origin.
 		FVector Pivot = FVector::ZeroVector;
-		FVector Anchor = FVector::ZeroVector;
-		if (TryGetAnchor(Animator->GetAnchorName(), Anchor))
+		FVector AnchorBase = FVector::ZeroVector;
+		if (TryGetAnchor(Animator->GetAnchorName(), AnchorBase))
 		{
-			const bool bFollowWeapon = Animator->GetAnchorMode() == EWeaponAnchorMode::FollowWeapon;
+			Pivot = Outer.InverseTransformPosition(AnchorBase + AnchorDisplacement) - Raw.GetLocation();
+		}
 
-			Pivot = bFollowWeapon
-				? Anchor
-				: Outer.InverseTransformPosition(Anchor) - Raw.GetLocation();
+		// Update the shared anchor displacement for later layers (not gated on the anchor lookup).
+		if (Animator->GetAnchorDisplacement())
+		{
+			AnchorDisplacement += Outer.TransformVector(Raw.GetLocation());
 		}
 
 		// Rotate around the pivot instead of around the origin: L' = L + P - Q*P
@@ -367,6 +343,7 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex)
 		Outer = FTransform(Rotation, Location, FVector::OneVector) * Outer;
 	}
 
+	OutAnchorDisplacement = AnchorDisplacement;
 	return Outer;
 }
 
@@ -395,13 +372,18 @@ void UWeaponAnimComponent::EvaluateAllPoses()
 
 	for (int32 PoseIndex = 0; PoseIndex < PoseOutputs.Num(); ++PoseIndex)
 	{
-		PoseOutputs[PoseIndex] = EvaluatePose(PoseIndex);
+		PoseOutputs[PoseIndex] = EvaluatePose(PoseIndex, PoseAnchorDisplacements[PoseIndex]);
 	}
 }
 
 FTransform UWeaponAnimComponent::GetPoseOutput(int32 PoseIndex) const
 {
 	return PoseOutputs.IsValidIndex(PoseIndex) ? PoseOutputs[PoseIndex] : FTransform::Identity;
+}
+
+FVector UWeaponAnimComponent::GetPoseAnchorDisplacement(int32 PoseIndex) const
+{
+	return PoseAnchorDisplacements.IsValidIndex(PoseIndex) ? PoseAnchorDisplacements[PoseIndex] : FVector::ZeroVector;
 }
 
 
@@ -427,9 +409,11 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		TransitPose(DeltaTime);
 	}
 
-	// 3. Blend from the transform frozen when the transition started, so switching again
-	//    mid-transition continues from what is on screen instead of jumping back
+	// 3. Blend from the transform and anchor displacement frozen when the transition started, so
+	//    switching again mid-transition continues from what is on screen instead of jumping back
 	OutputTransform = BlendTransforms(TransitionFromTransform, GetPoseOutput(TargetPoseIndex), PoseTransitionAlpha);
+	OutputAnchorDisplacement = BlendAnchorDisplacements(
+		TransitionFromAnchorDisplacement, GetPoseAnchorDisplacement(TargetPoseIndex), PoseTransitionAlpha);
 
 #if WEAPONANIM_DEBUG
 	// 4. Debug drawing; does nothing while no debugger is attached
@@ -469,6 +453,19 @@ FTransform UWeaponAnimComponent::BlendTransforms(const FTransform& From, const F
 	return Result;
 }
 
+FVector UWeaponAnimComponent::BlendAnchorDisplacements(const FVector& From, const FVector& To, float Alpha)
+{
+	if (Alpha <= KINDA_SMALL_NUMBER)
+	{
+		return From;
+	}
+	if (Alpha >= 1.f - KINDA_SMALL_NUMBER)
+	{
+		return To;
+	}
+	return FMath::Lerp(From, To, Alpha);
+}
+
 void UWeaponAnimComponent::LoadAnimDefinition()
 {
 	// Remember the pose we are on before the pose list is replaced, so a reload (weapon swap,
@@ -497,6 +494,7 @@ void UWeaponAnimComponent::LoadAnimDefinition()
 			PoseTransitionAlpha = 1.f;
 			bIsTransitioning = false;
 			TransitionFromTransform = FTransform::Identity;
+			TransitionFromAnchorDisplacement = FVector::ZeroVector;
 		}
 	}
 }
@@ -511,6 +509,7 @@ void UWeaponAnimComponent::ResetAnimatorStates()
 	// TransitionFromTransform is left alone: while a transition is running it is the frozen blend
 	// source that is still on screen, and outside a transition alpha is 1 and it is unused
 	OutputTransform = FTransform::Identity;
+	OutputAnchorDisplacement = FVector::ZeroVector;
 }
 
 void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
@@ -536,10 +535,12 @@ void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 		return;
 	}
 
-	// Freeze whatever is on screen as the new blend source. Because the source is a snapshot
-	// rather than the live output of ActivePoseIndex, switching again mid-transition continues
-	// from the current picture instead of jumping back to the pose the transition started from.
+	// Freeze whatever is on screen as the new blend source (transform and anchor displacement).
+	// Because the source is a snapshot rather than the live output of ActivePoseIndex, switching
+	// again mid-transition continues from the current picture instead of jumping back to the pose
+	// the transition started from.
 	TransitionFromTransform = OutputTransform;
+	TransitionFromAnchorDisplacement = OutputAnchorDisplacement;
 	TargetPoseIndex = FoundIndex;
 	PoseTransitionAlpha = 0.f;
 
@@ -695,6 +696,13 @@ void UWeaponAnimComponent::DrawDebugger()
 		const FVector AnchorWorldPosition = OriginTransform.TransformPosition(Anchor.Value);
 		DrawDebugSphere(World, AnchorWorldPosition, DebugAnchorRadius, DebugAnchorSegments,
 			FColor::Yellow, false, -1.f, 0, DebugAnchorThickness);
+
+		// The anchor displaced by the current global anchor displacement (blended during a pose
+		// transition): every anchor moves together with OutputAnchorDisplacement.
+		const FVector DisplacedWorldPosition =
+			OriginTransform.TransformPosition(Anchor.Value + OutputAnchorDisplacement);
+		DrawDebugSphere(World, DisplacedWorldPosition, DebugAnchorRadius, DebugAnchorSegments,
+			FColor::Cyan, false, -1.f, 0, DebugAnchorThickness);
 
 		const FString AnchorLabel = Anchor.Key.ToString();
 		DrawDebugString(World, AnchorWorldPosition, AnchorLabel, nullptr, FColor::Yellow, 0.f);
