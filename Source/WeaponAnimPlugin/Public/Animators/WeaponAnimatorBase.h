@@ -65,11 +65,13 @@ public:
 	FName GetAnchorName() const { return AnchorName; }
 
 	/**
-	 * Whether this animator's displacement enters the shared global anchor displacement that the
-	 * displacement group reads, and whether this animator belongs to that group at all, resolved
-	 * from the params at Init.
+	 * Whether this animator's displacement moves the shared global anchor displacement of the pose,
+	 * resolved from the params at Init.
 	 *
-	 * Read by the component while it chains the pose; the animator itself never uses it.
+	 * Read by the component while it chains the pose: an ON layer adds its raw displacement to the
+	 * unified D that every layer's anchor reads (all anchors move together); an OFF layer leaves D
+	 * untouched. The switch never changes whether this layer's rotation is compensated around its
+	 * anchor - every layer reads Anchors[Name] + D. The animator itself never uses it.
 	 */
 	bool GetAnchorDisplacement() const { return bAnchorDisplacement; }
 
@@ -89,8 +91,8 @@ protected:
 
 	/**
 	 * Resolved from the params at Init. Read by the component to decide whether this layer's
-	 * displacement enters the shared global anchor displacement that the displacement group reads,
-	 * and whether this layer belongs to that group. The animator itself never uses it.
+	 * displacement moves the shared global anchor displacement of the pose: ON adds it to the
+	 * unified D that every layer reads, OFF leaves D untouched. The animator itself never uses it.
 	 */
 	bool bAnchorDisplacement = false;
 
