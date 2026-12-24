@@ -110,12 +110,20 @@ protected:
 	 * Samples the six degree-of-freedom curves of a curve table and returns the shaped transform.
 	 *
 	 * The row names are fixed: X / Y / Z for the translation axes and Roll / Pitch / Yaw for the
-	 * rotation axes. Every curve is a normalized shape that scales the matching raw value, so the
-	 * amplitudes stay hand-configured and the curve only shapes them.
+	 * rotation axes.
 	 *
-	 * Time is the progress of the effect: a normalized value in [0, 1] when bIsNormalized is true,
-	 * a real time in seconds when it is false (curves authored over seconds). Without a curve table
-	 * (or without a usable row) the raw values are returned unchanged.
+	 * The two bools describe the two axes of the curve independently:
+	 * - bTimeIsNormalized (horizontal axis): true -> Time is a normalized value in [0, 1] and is
+	 *   clamped to that range; false -> Time is a raw value (e.g. real seconds or a raw distance)
+	 *   used as it is.
+	 * - bValueIsNormalized (vertical axis): true (default) -> the curve value is a normalized shape
+	 *   coefficient that scales the matching raw value (output = Raw * Curve), so amplitudes stay
+	 *   hand-configured; false -> the curve value is the absolute output (X / Y / Z in cm,
+	 *   Roll / Pitch / Yaw in degrees) and RawLocation / RawRotation are ignored.
+	 *
+	 * Degradation is neutral for the selected vertical mode: without a curve table the normalized
+	 * mode returns the raw values unchanged and the absolute mode returns identity; a missing row
+	 * keeps the raw value in the normalized mode and outputs zero in the absolute mode.
 	 *
 	 * The rows are looked up by name (X / Y / Z / Roll / Pitch / Yaw); a row the table does not
 	 * have is reported once per table, together with the rows the table does have, so a
@@ -124,7 +132,8 @@ protected:
 	static FTransform SampleCurveTransform(const UCurveTable* CurveTable, float Time = 0.f,
 	                                        const FVector& RawLocation = FVector::ZeroVector,
 	                                        const FRotator& RawRotation = FRotator::ZeroRotator,
-	                                        bool bIsNormalized = false);
+	                                        bool bTimeIsNormalized = false,
+	                                        bool bValueIsNormalized = true);
 
 	/**
 	 * Ease-out alpha shared by all ported legacy effects: 1 - (1 - dt * Rate)^2.
@@ -140,4 +149,5 @@ protected:
 
 	/** Local transform for this frame, written by subclasses in Evaluate. Must stay rigid (Scale == 1) */
 	FTransform Output = FTransform::Identity;
+
 };

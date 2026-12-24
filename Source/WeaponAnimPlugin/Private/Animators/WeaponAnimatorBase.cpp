@@ -92,17 +92,17 @@ namespace
 	}
 }
 
-FTransform UWeaponAnimatorBase::SampleCurveTransform(const UCurveTable* CurveTable, float Time, const FVector& RawLocation, const FRotator& RawRotation, bool bIsNormalized)
+FTransform UWeaponAnimatorBase::SampleCurveTransform(const UCurveTable* CurveTable, float Time, const FVector& RawLocation, const FRotator& RawRotation, bool bTimeIsNormalized, bool bValueIsNormalized)
 {
 	if (!CurveTable)
 	{
-		// No curve table: the raw values are used unchanged.
-		return FTransform(RawRotation, RawLocation);
+		// No curve table: raw values in normalized vertical mode, no contribution in absolute mode.
+		return bValueIsNormalized ? FTransform(RawRotation, RawLocation) : FTransform::Identity;
 	}
 
-	// A normalized progress is clamped to the unit range; a real time is used as it is, so curves
-	// authored over seconds are read correctly as well.
-	const float SampleTime = bIsNormalized ? FMath::Clamp(Time, 0.f, 1.f) : Time;
+	// A normalized horizontal axis is clamped to the unit range; a raw value is used as it is, so
+	// curves authored over seconds (or raw distances) are read correctly as well.
+	const float SampleTime = bTimeIsNormalized ? FMath::Clamp(Time, 0.f, 1.f) : Time;
 
 	// The raw value of every degree of freedom, in the order of the rows below.
 	const float RawValues[CurveDofCount] =
@@ -127,21 +127,33 @@ FTransform UWeaponAnimatorBase::SampleCurveTransform(const UCurveTable* CurveTab
 		const FRealCurve* Curve = CurveTable->FindCurve(RowName, TEXT("WeaponAnim"), /*bWarnIfNotFound*/ false);
 		if (!Curve)
 		{
-			// A missing row keeps the raw value (neutral shape) and is reported once per table.
-			ShapedValues[DofIndex] = RawValues[DofIndex];
+			// Neutral degradation for both vertical modes: raw when normalized, zero when absolute.
+			ShapedValues[DofIndex] = bValueIsNormalized ? RawValues[DofIndex] : 0.f;
 
 			const uint8 RowBit = static_cast<uint8>(1u << DofIndex);
 			if ((MissingRowMask & RowBit) == 0)
 			{
 				MissingRowMask |= RowBit;
-				UE_LOG(LogWeaponAnimCurve, Warning,
-					TEXT("Curve table '%s' has no row '%s'; this axis keeps its raw value (rows in this table: %s)"),
-					*CurveTable->GetPathName(), *RowName.ToString(), *GetCurveTableRowNames(CurveTable));
+				if (!bValueIsNormalized)
+				{
+					UE_LOG(LogWeaponAnimCurve, Warning,
+						TEXT("Curve table '%s' has no row '%s'; this axis outputs zero (rows in this table: %s)"),
+						*CurveTable->GetPathName(), *RowName.ToString(), *GetCurveTableRowNames(CurveTable));
+				}
+				else
+				{
+					UE_LOG(LogWeaponAnimCurve, Warning,
+						TEXT("Curve table '%s' has no row '%s'; this axis keeps its raw value (rows in this table: %s)"),
+						*CurveTable->GetPathName(), *RowName.ToString(), *GetCurveTableRowNames(CurveTable));
+				}
 			}
 			continue;
 		}
 
-		ShapedValues[DofIndex] = RawValues[DofIndex] * Curve->Eval(SampleTime, 1.f);
+		// An empty curve is neutral for both vertical modes: 1 (no shape change) when normalized,
+		// 0 (no offset) when the value is the absolute output.
+		const float CurveValue = Curve->Eval(SampleTime, bValueIsNormalized ? 1.f : 0.f);
+		ShapedValues[DofIndex] = bValueIsNormalized ? RawValues[DofIndex] * CurveValue : CurveValue;
 	}
 
 	GetMissingRowMasks().FindOrAdd(TableKey) = MissingRowMask;

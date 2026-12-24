@@ -4,13 +4,14 @@
 
 #include "CoreMinimal.h"
 #include "Animators/WeaponAnimEvalSpec.h"
+#include "Animators/WeaponAnimatorBase.h"
 #include "Animators/WeaponAnimatorInterfaces.h"
 #include "Components/ActorComponent.h"
 #include "Config/WeaponAnimDefinition.h"
+#include "Templates/SubclassOf.h"
 #include "WeaponAnimDebug.h"
 #include "WeaponAnimComponent.generated.h"
 
-class UWeaponAnimatorBase;
 class UWeaponAnimDefinition;
 class USceneComponent;
 
@@ -87,6 +88,23 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
 	void SetTargetPose(FName PoseName, float TransitionTime = 1.f);
+
+	// --- animator lookup ---
+
+	/**
+	 * Returns every runtime animator of every pose whose class is AnimatorClass or a subclass.
+	 *
+	 * Generic query for low-generality animators whose own Blueprint functions act as their input
+	 * channel, so the component does not need to know them. The list includes instances of all
+	 * poses (every pose is evaluated every frame), so callers that set per-animator state should
+	 * update every returned instance to keep pose switches pop-free.
+	 *
+	 * Lifetime: the animators are owned by this component and rebuilt by LoadAnimDefinition. Do not
+	 * cache the returned references across a rebuild: they are only valid until the animator set is
+	 * rebuilt; call FindAnimatorsByClass again after LoadAnimDefinition.
+	 */
+	UFUNCTION(BlueprintPure, Category = "WeaponAnim")
+	TArray<UWeaponAnimatorBase*> FindAnimatorsByClass(TSubclassOf<UWeaponAnimatorBase> AnimatorClass) const;
 
 	// --- output ---
 

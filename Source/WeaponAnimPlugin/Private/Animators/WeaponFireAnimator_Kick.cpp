@@ -128,7 +128,7 @@ FTransform UWeaponFireAnimator_Kick::Evaluate(const FWeaponAnimEvalSpec& Spec)
 		const FVector DeltaLocation = KickTarget - KickStartOffset;
 		const FRotator DeltaRotation = KickRotationTarget - KickStartRotation;
 
-		const FTransform Shaped = SampleCurveTransform(Params.KickCurveTable, NormalizedTime, DeltaLocation, DeltaRotation, /*bIsNormalized*/ true);
+		const FTransform Shaped = SampleCurveTransform(Params.KickCurveTable, NormalizedTime, DeltaLocation, DeltaRotation, /*bTimeIsNormalized*/ true);
 
 		// The shaped value comes from the curve, not from a spring, so it overwrites the channels
 		const FVector BlendedOffset = KickStartOffset + Shaped.GetLocation();

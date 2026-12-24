@@ -114,6 +114,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | `IsInitialized()` | animator 是否已构建；事件入口在此之前会丢弃事件并 Warning 一次 |
 | `SetTargetPose(PoseName, TransitionTime)` | 切换目标 Pose，**双冻结**当前 `OutputTransform` → `TransitionFromTransform` 与当前 `OutputAnchorDisplacement` → `TransitionFromAnchorDisplacement`，alpha 归零 |
 | `Fire()` / `JumpStart()` / `JumpMidAir()` / `JumpEnd()` / `SetTilt(Dir)` | 事件广播，遍历接口缓存 |
+| `FindAnimatorsByClass(AnimatorClass)` | 通用查询：返回**所有 Pose** 中该类（含子类）的运行时 animator 数组；组件不依赖具体 animator 类型。低泛用性 animator 用它 + 自身 BlueprintCallable 输入函数（如 `UWeaponAnimator_Proximity::SetProximityDistance`）。调用方需遍历全部实例；返回引用只在该套 animator 存活期间有效，`LoadAnimDefinition` 重建后需重新查询（不要缓存） |
 | `GetAnchorPosition()` / `SetAnchorPosition()` | 锚点表读写（读初始值 `A₀` / 写表的初始值）；`EvaluatePose` 内部维护当帧局部全局位移 `D`，每一层都按 `A₀(AnchorName) + D` 解析支点 |
 | （已删除）`GetEffectiveAnchorPosition` | 旧派生读数已删；取而代之的是组件状态读数 `OutputAnchorDisplacement`（与 `OutputTransform` 同帧的混合后全局 `D`，只读，`Anchors[name] + OutputAnchorDisplacement` = 任意 anchor 当前实际位置）。`Anchors` 表本身与求值中的逐层 `D` 不写回；debug 对每个 anchor 画原位黄球与位移后青球（`Anchors[name] + OutputAnchorDisplacement`，见 §3.1 调试绘制） |
 | `GetPoseBlendPivot(PoseIndex, To)` | **旧 pinned blend 留档已作废、不再计划启用（不再按新模型重推）**；当前未实现、不启用，详见 §4.1 |
@@ -522,7 +523,7 @@ return Output;
 | `Evaluate(Spec)` | 每帧入口（非 `const`：会写 `Output` 及子类内部状态）。子类写出未矫正的 `Output`，末尾调用 `Super::Evaluate(Spec)`，基类强制 Scale = 1 后返回**本层原始 `FTransform`**（支点矫正由组件施加）。**破坏性变更**：直接调它拿“最终武器变换”的蓝图会拿到未矫正的值 |
 | `Init(const TInstancedStruct<FWeaponAnimatorParamsBase>&)` | 加载期由组件调用。基类实现读取 `AnchorName`、`bAnchorDisplacement` 与 `bActive`；子类 `GetPtr<具体Params>()` 后**存值副本**（`UPROPERTY() FWeaponXParams Params`）。不持指针，避免依赖 `Poses` 数组生命周期。子类 override 必须先调 `Super::Init` |
 | `ResetState()` | 清空运行时状态（kick / 相位 / 平滑缓存），不动 params。基类实现重置 `Output`；子类 override 必须先调 `Super::ResetState()`。由组件 `ResetAnimatorStates()` 统一调用（重生 / 换弹） |
-| `SampleCurveTransform(UCurveTable*, float, const FVector&, const FRotator&, bool)` | **读表函数**（静态）：按固定行名 `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw` 采样曲线，返回“原始值 × 曲线系数”的 Transform；没有曲线表时原样返回原始值。最后一个参数 `bIsNormalized` 区分时间域：`true` = 传入归一化进度 [0,1]（会被 clamp），`false` = 传入真实秒数 |
+| `SampleCurveTransform(UCurveTable*, float, const FVector&, const FRotator&, bool, bool)` | **读表函数**（静态）：按固定行名 `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw` 采样曲线。`bTimeIsNormalized` 描述横轴（`true` = 传入归一化值并 clamp 到 [0,1]，`false` = 原始值如秒 / 原始距离）；`bValueIsNormalized` 描述纵轴（`true` 默认 = 曲线值是形状系数，输出 = `原始值 × 曲线系数`；`false` = 曲线值直接作为 cm / 度输出，忽略 Raw） |
 
 > 没有 `FinalizeOutput()`：基类 `Evaluate` 里只剩“强制 Scale = 1”，没有拆出去的必要；支点数学整体在组件 `EvaluatePose` 里。
 
@@ -786,14 +787,16 @@ protected:
      * rotation axes. Every curve is a normalized shape that scales the matching raw value, so the
      * amplitudes stay hand-configured and the curve only shapes them.
      *
-     * Time is the progress of the effect: a normalized value in [0, 1] when bIsNormalized is true,
-     * a real time in seconds when it is false (curves authored over seconds). Without a curve table
-     * (or without a usable row) the raw values are returned unchanged.
+     * The two axis flags are independent: bTimeIsNormalized describes the horizontal axis
+     * (true = normalized [0, 1] and clamped, false = raw value such as seconds or raw distance);
+     * bValueIsNormalized describes the vertical axis (true = normalized shape coefficient scaling
+     * the raw value, false = the curve value is the absolute output in cm / degrees).
      */
-    static FTransform SampleCurveTransform(const UCurveTable* CurveTable, float Time = 1.f,
+    static FTransform SampleCurveTransform(const UCurveTable* CurveTable, float Time = 0.f,
                                             const FVector& RawLocation = FVector::ZeroVector,
                                             const FRotator& RawRotation = FRotator::ZeroRotator,
-                                            bool bIsNormalized = false);
+                                            bool bTimeIsNormalized = false,
+                                            bool bValueIsNormalized = true);
 };
 ```
 
@@ -804,11 +807,11 @@ protected:
 
 ### 4.6.4 语义与降级
 
-- **乘性**：`Location = RawLocation * Sample.Location`，`Rotation = RawRotation * Sample.Rotation`（逐轴）。
-- **时间域两种**：`bIsNormalized == true` → `Time` 是归一化进度，会被 clamp 到 [0,1]；`bIsNormalized == false` → `Time` 是真实秒数，直接用（曲线按秒创作时用这个）。Kick 用归一化进度（`CurrentKickTime / KickAnimTime`，同一条曲线能跨不同 `KickAnimTime` 复用）。
+- **两种纵轴模式**：`bValueIsNormalized == true`（默认）乘性：`Location = RawLocation * Sample.Location`，`Rotation = RawRotation * Sample.Rotation`；`bValueIsNormalized == false` 绝对输出：曲线值直接就是 Location cm / Rotation 度（`RawLocation` / `RawRotation` 被忽略，供 Proximity 按距离采样响应曲线）。
+- **横轴两种**：`bTimeIsNormalized == true` → `Time` 是归一化值，会被 clamp 到 [0,1]；`bTimeIsNormalized == false` → `Time` 是原始值（秒 / 原始距离），直接用（曲线按秒创作时用这个）。Kick 用归一化进度（`CurrentKickTime / KickAnimTime`，同一条曲线能跨不同 `KickAnimTime` 复用）；Proximity 自己在内部归一化距离后传 `bTimeIsNormalized = true`。
 - **系数不强制范围**：允许 >1（超调）、<0（反向）。
-- **缺行 → 保留原始值**（相当于系数 1.0）+ 按「曲线表 + 自由度」各 Warning 一次；行名拼错与缺行同处理。
-- **没有曲线表 → 原样返回原始值**（中性形状）；Kick 据此跳过 kick。
+- **缺行 → 乘性模式保留原始值（系数 1.0），绝对模式输出 0** + 按「曲线表 + 自由度」各 Warning 一次；行名拼错与缺行同处理。
+- **没有曲线表 → 乘性模式原样返回原始值，绝对模式返回 Identity**（中性）；Kick 据此跳过 kick。
 - **Kick 传的是差值**：`Raw = 目标 − 开火瞬间该层的当前值`（`OnFire` 把通道当前值存成 `KickStartOffset / KickStartRotation`），输出 = `起点 + (目标 − 起点) × 系数` = `Lerp(起点, 目标, 系数)`。`SampleCurveTransform` 不用改：差值当原始值传进去，结果加回起点即可。效果：上一发没恢复完的残留不会被覆盖，起点连续；峰值是**绝对目标值**（残留大于目标时这一发会反向）；曲线回到 0 时结束值 = 起点，残留保留并由恢复阶段继续拉回 0；播放期间残留冻结。
 - **渐进偏移不接曲线**：它的时间基是“随连发累积”，不是单次归一化进度；拆分后由独立的 `UWeaponFireAnimator_Gradual` 负责。
 
@@ -821,7 +824,8 @@ protected:
 
 | 效果 | 接曲线 | 原因 |
 | --- | --- | --- |
-| Kick | ✅ 首个接入 | 事件触发 + 固定时长 + 归一化进度 |
+| Kick | ✅ 首个接入（乘性模式） | 事件触发 + 固定时长 + 归一化进度 |
+| Proximity | ✅ 绝对输出模式 | 横轴为归一化距离，纵轴直接是 cm / 度；距离经 `FWeaponValueDriver` 平滑后采样 |
 | Gradual（渐进偏移） | ❌ | 时间基是“随连发累积”；已是独立 animator |
 | Bob | ❌ | 相位连续（正弦 + 噪声），不是时间进度曲线 |
 | Sway / MovementOffset | ❌ | 输入驱动（朝向变化 / 移动输入） |
@@ -1164,7 +1168,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | 事项 | 状态 | 说明 |
 | --- | --- | --- |
 | 旋转合成方式 | 已定 | Animator 内部 FQuat 连乘，对外配置 FRotator |
-| 6 自由度曲线采样 | **已实现** | `UCurveTable` + 固定行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`（一张表 = 一个效果）；曲线只给**乘性形状**，幅度仍走手动原始值；时间域可选（`bIsNormalized`：归一化进度 / 真实秒数）；读表函数 `SampleCurveTransform` 放 `UWeaponAnimatorBase`；缺行 → 保留原始值 + Warning。详见 §4.6 |
+| 6 自由度曲线采样 | **已实现** | `UCurveTable` + 固定行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`（一张表 = 一个效果）；两个轴标志独立：横轴 `bTimeIsNormalized`（归一化值 clamp / 原始值）、纵轴 `bValueIsNormalized`（形状系数 × Raw / 曲线值直接作为绝对输出）；读表函数 `SampleCurveTransform` 放 `UWeaponAnimatorBase`；缺行 → 归一化模式保留 Raw、绝对模式输出 0 + Warning。详见 §4.6 |
 | 位移与旋转的合成位置 | **已实现** | Animator 只产出原始 `(Q, L)`；每帧局部单一全局位移 `D`（= 所有开关 ON 层原始位移之和）维护 + 统一支点解析（`P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i`）+ 链式相乘都在组件 `EvaluatePose`（两遍 pass 复用缓存的原始变换已落地，见里程碑 6） |
 | 锚点语义 | **已实现（待编译 / 手算验证）** | **一个全局向量描述所有 anchor 位移，不是 per-anchor map**（所有 anchor 共享同一个 `FVector D`，`A_cur(name) = A₀(name) + D`；每 Pose 只存一个 `FVector`）。每条 Pose 每帧以 `Anchors` 的 `A₀(name)` 为初始点，维护一个当帧局部、父空间的 `D`（初值 0、不写回表）；**两遍 pass 复用缓存的原始变换**：pass 1 每个 animator 恰好 `Evaluate` 一次、缓存 `(Q_i, L_i)`，对开关 ON 的层把 `L_i` 直接加进 `D`（`D = Σ_{i，开关 ON} L_i`，rest 坐标系纯加法、与顺序无关；不查 anchor）；pass 2 复用缓存，**每一层**（无论开关）都按 `A₀(AnchorName_i) + D` 解析支点：`P_i = O_i⁻¹(A₀(AnchorName_i) + D) − L_i`（`TryGetAnchor` 成功）→ `T_i(p) = Q_i(p − P_i) + P_i + L_i`。per-animator `bool bAnchorDisplacement`（默认 `false`，基类 `GetAnchorDisplacement()`）**唯一作用**：ON 时本层原始位移 `L_i` 计入 `D`（平移所有 anchor）；OFF 时不计入；不会把任何层排除在旋转补偿之外。**计入 `D` 不以 anchor 查找成功为前提**：未配/未命中 anchor（`Pivot=0`）的 ON 层仍计入；`bActive=false` 的层 `L=0`，贡献为 0。不同 anchor 名共享同一 `D`、一起平移。同一 anchor 下整链化简为 `F(p) = Q_total·(p + L_OFF_total − A₀) + A₀ + D`：**位移部分与顺序无关**，只有旋转乘积 `Q_total` 的顺序残留；`F(A₀) = A₀ + D`（无 OFF 位移时），`OutputAnchorDisplacement` 与锚点材料点一致。**只补偿旋转、不补偿位移**。旧 `EWeaponAnchorMode` / `AnchorMode` 枚举与两档分支已删除（`081dc62` / `08c4516` 为历史实现；旧资产残留 `AnchorMode` 属性加载时丢弃，重存即可清理）。见里程碑 6 |
 | 过渡 Blend 与锚点 | **已实现：Transform plain blend + 全局 anchor 位移同 alpha 线性插值** | Transform 仍 `FMath::Lerp` location + `FQuat::Slerp` rotation（`BlendTransforms`，不用 `FTransform::BlendWith`）；anchor 位移 `D_α = FMath::Lerp(TransitionFromAnchorDisplacement, PoseAnchorDisplacements[TargetPoseIndex], PoseTransitionAlpha)`（单一全局向量，不是 per-anchor map）。ε 短路与瞬切一致（`α ≤ ε` 取源快照、`α ≥ 1−ε` 取目标、NaN / `!(TransitionTime > eps)` 直取目标 `D`）。过渡期间 Transform 上 ~0.01 cm 漂移（两端全 OFF 实测 0.011 cm）**接受**；`D` 无漂移、端点精确。各层开关不同 / 任意位置的 ON 层时不做钉点保证。**旧 pinned blend 留档基于旧两档前提，已作废、不再启用、不再按新模型重推** |

@@ -176,6 +176,14 @@ Component.Tick
 
 事件入口（`Fire` / `JumpStart` / `JumpMidAir` / `JumpEnd` / `SetTilt`）在 Animator 尚未构建时（`BeginPlay` 之前）会**丢弃事件并 Warning 一次**；调用方可用 `IsInitialized()` 自行判断顺序。
 
+### Animator 查询（低泛用性 animator 的输入通道）
+
+绝大多数效果走 `EvalSpec`（连续输入）或能力接口（事件）。低泛用性效果（例如 `UWeaponAnimator_Proximity` 的墙面距离）不污染 `FWeaponAnimEvalSpec`，也不新增事件族接口，而是走通用查询 + animator 自身的 BlueprintCallable 输入函数：
+
+- `UWeaponAnimComponent::FindAnimatorsByClass(TSubclassOf<UWeaponAnimatorBase>)`：遍历 `RuntimePoses`，返回**所有 Pose** 中该类（含子类）的运行时 animator 数组；组件对具体 animator 类型零依赖。
+- 调用方必须遍历返回数组**全部调用**（每个 Pose 一份实例；所有 Pose 每帧常驻求值，漏掉某个实例会在切 Pose 时跳变）。
+- **生命周期**：返回引用归组件所有，`LoadAnimDefinition()` 重建后失效；不要跨重建缓存，重建后重新调 `FindAnimatorsByClass`。按约定调用方不持有引用时，旧实例随 `RuntimePoses.Reset()` 失去唯一引用、由 GC 正常回收。
+
 ### Pose 选择
 
 - **组件不做状态 → Pose 的映射**。gameplay 层决定激活哪个 Pose，直接调 `SetTargetPose(PoseName, TransitionTime)`；组件只负责求值与 Blend。
@@ -254,6 +262,7 @@ Component.Tick
 | `FWeaponJumpOffsetParams` | `UWeaponJumpAnimator_Offset` | 7 个跳跃参数 |
 | `FWeaponMovementOffsetParams` | `UWeaponAnimator_MovementOffset` | 3 个位移参数 |
 | `FWeaponTiltRollParams` | `UWeaponTiltAnimator_Roll` | `TiltInterpolationRate` / 左右偏移 / `TiltRoll` |
+| `FWeaponProximityParams` | `UWeaponAnimator_Proximity` | 贴墙回缩：`ProximityCurveTable`（纵轴绝对输出 6 自由度曲线，`bValueIsNormalized = false`）、`MaxDistance`（原始距离范围，cm）、`DistanceDrive`（距离平滑 driver） |
 | `FWeaponBSSpringDamperHandlaggingParams` | `UWeaponAnimator_BSSpringDamperHandlagging` | `Pose`（Pitch / Yaw / Roll 三条轴通道）；每轴用 `Output` + `Amount` 和 `Location` / `Rotation` 偏移表达一个 handlagging 资产，插值参数按 BlendSpace SpringDamper 配置（`Min` / `Max` / `bWrapInput`、`SmoothingTime` / `DampingRatio` / `MaxSpeed`），并用 `FMath::SpringDamperSmoothing` 精确复刻滤波 |
 
 > **命名准则（类 + struct）**：实现了能力接口 / 有细分的 animator 用 `UWeapon<功能族>Animator_<细分>`（`UWeaponFireAnimator_Kick`、`UWeaponFireAnimator_Gradual`、`UWeaponJumpAnimator_Offset`、`UWeaponTiltAnimator_Roll`），对应配置 struct 为 `FWeapon<功能族><细分>Params` / `FWeapon<功能族><细分>Struct`（`FWeaponFireKickParams` / `FWeaponFireKickStruct`、`FWeaponFireGradualParams` / `FWeaponFireGradualStruct`、`FWeaponJumpOffsetParams`、`FWeaponTiltRollParams`）。不带接口的纯每帧 animator（`Bob` / `Sway` / `MovementOffset` / `FixedDelta`）保持扁平命名不改。裸功能族名（`UWeaponFireAnimator` 等）已被 `WeaponAnimatorInterfaces.h` 的 `UINTERFACE` 类占用，所以细分后缀不能省。
@@ -444,7 +453,7 @@ return Output;
 | `Evaluate(Spec)` | 每帧入口。子类重写写出未矫正的 `Output`，末尾调用 `Super::Evaluate(Spec)`，由基类强制 Scale = 1 后返回**本层原始 `FTransform`**（支点矫正由组件施加）。**破坏性变更**：直接调它拿“最终武器变换”的蓝图会拿到未矫正的值 |
 | `Init(Params)` | 加载期由组件调用：接收 `const TInstancedStruct<FWeaponAnimatorParamsBase>&`，取 `GetPtr<具体Params>()` 并**存一份值副本**作为只读数据源（不持有指针，避免依赖 params 数组生命周期） |
 | `ResetState()` | 清空运行时状态（kick / 相位 / 平滑缓存），不动 params。子类重写必须先调 `Super::ResetState()`。由组件 `ResetAnimatorStates()` 统一调用（重生 / 换弹） |
-| `SampleCurveTransform(CurveTable, Time, RawLocation, RawRotation, bIsNormalized)` | **读表函数**：按固定行名采样 6 条曲线，返回被曲线整形后的 Transform（原始值 × 曲线系数）。没有曲线表时原样返回原始值 |
+| `SampleCurveTransform(CurveTable, Time, RawLocation, RawRotation, bTimeIsNormalized, bValueIsNormalized)` | **读表函数**（两个轴标志独立）：`bTimeIsNormalized`（横轴）= true 时 `Time` 是归一化值并 clamp 到 [0,1]，false 时是原始值（秒 / 原始距离）；`bValueIsNormalized`（纵轴）= true（默认）时曲线值是归一化形状系数、输出 = `Raw × 曲线值`，false 时曲线值直接作为 cm / 度输出（忽略 Raw）。没有曲线表：纵轴归一化模式返回 Raw，绝对模式返回 Identity；缺行：归一化模式保留 Raw，绝对模式输出 0 |
 
 > 类标记是 `UCLASS(Abstract, Blueprintable)`。**不需要 `EditInlineNew` / `DefaultToInstanced`**：animator 由 `NewObject` 创建、存在 `TArray<TObjectPtr<>>` 里，从不内联进属性。
 > `Blueprintable` 目前没有实际用处：`AssociatedAnimatorClass` 写死在 C++ params 构造函数里且是 `VisibleAnywhere`，BP 子类接不进 Pose。
@@ -559,7 +568,9 @@ Value     = Amplitude * Weight
 
 > 顺序是 **X Y Z Roll Pitch Yaw**，**不是** UE `FRotator` 的 (Pitch, Yaw, Roll) 顺序。代码里旋转一律用 `FRotator` 承载系数（`.Roll` / `.Pitch` / `.Yaw`），顺手把历史上“旋转装在 `FVector` 里、X 其实是 Pitch”的坑从数据层去掉。
 
-## 语义：曲线是乘性形状
+## 语义：两种输出模式
+
+**乘性形状**（纵轴归一化，`bValueIsNormalized == true`（默认），Kick 使用）：
 
 ```
 Location = RawLocation * Sample.Location      // 逐轴
@@ -567,8 +578,18 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 ```
 
 - 系数通常是 0~1 的形状（0 → 1 → 0），但**不强制范围**：允许 >1 做超调，<0 做反向。
+
+**绝对输出**（纵轴不归一化，`bValueIsNormalized == false`，Proximity 使用）：
+
+```
+Location = Sample.Location      // 曲线值直接是 cm
+Rotation = Sample.Rotation      // 曲线值直接是度
+```
+
+- 没有原始幅度可乘；曲线本身就是响应函数（例如横轴距离 → 纵轴回缩量）。
+- 没有曲线表 → `FTransform::Identity`（中性无效果）；缺行 / 空曲线 → 该轴 `0`（中性）并每表 Warning 一次。
 - **Kick 传进去的原始值是差值**：`Raw = 目标 − 开火瞬间该层的当前值`，所以实际输出 = `起点 + (目标 − 起点) × 系数`（`Lerp(起点, 目标, 系数)`）。`OnFire` 时把通道当前值存成 `KickStartOffset / KickStartRotation` 作起点，播放阶段把差值交给 `SampleCurveTransform`、再把结果加回起点。这样上一发没恢复完的残留不会被覆盖，起点连续、不跳变；峰值是**绝对目标值**（残留大于目标时这一发会反向），曲线回到 0 时播放结束值 = 起点，残留被保留并由恢复阶段继续拉回 0。
-- **时间域两种都支持**：读表函数的 `bIsNormalized` 决定传入的 `Time` 是**归一化进度 [0,1]**（true，会被 clamp）还是**真实秒数**（false，直接用）。曲线表按秒创作时用 false，按归一化创作时用 true。Kick 用的是归一化进度（同一条曲线能跨不同 `KickAnimTime` 复用）。
+- **横轴两种都支持**：读表函数的 `bTimeIsNormalized` 决定传入的 `Time` 是**归一化进度 [0,1]**（true，会被 clamp 到 [0,1]）还是**原始值**（false，直接用，比如真实秒数或原始距离）。曲线表按秒创作时用 false，按归一化创作时用 true。Kick 用的是归一化进度（同一条曲线能跨不同 `KickAnimTime` 复用）；Proximity 自己先把距离归一化，再传 `bTimeIsNormalized = true`。
 
 ## 职责划分：读表函数在 Animator 基类
 
@@ -582,8 +603,8 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 
 | 情况 | 行为 |
 | --- | --- |
-| 没配曲线表 | 函数原样返回原始值（中性形状）；Kick 另外会跳过 kick 并 Warning 一次 |
-| 表里缺某一行（含行名拼错） | 该轴保留原始值（相当于系数 1.0），并**按曲线表**各 Warning 一次；告警里会列出这张表实际有的行名，便于发现拼写错误 |
+| 没配曲线表 | 乘性模式原样返回原始值（中性形状）；绝对模式返回 Identity；Kick 另外会跳过 kick 并 Warning 一次 |
+| 表里缺某一行（含行名拼错） | 乘性模式：该轴保留原始值（相当于系数 1.0）；绝对模式：该轴输出 0；均**按曲线表**各 Warning 一次，告警里会列出这张表实际有的行名，便于发现拼写错误 |
 | 曲线超出键范围 | `FRichCurve` 的行为：区间外按端点值常值外推 |
 | 曲线表资产被改 | 运行期直接生效（每次采样都重新查表求值，没有缓存需要失效） |
 
@@ -596,6 +617,20 @@ Rotation = RawRotation * Sample.Rotation      // 逐轴（度）
 | Bob | ❌ | 相位连续（正弦 + 噪声），不是时间进度曲线 |
 | Sway / MovementOffset | ❌ | 输入驱动（朝向变化 / 移动输入），不是时间曲线 |
 | Jump / Tilt | 待定 | 状态机 + 插值率；后续可用“归一化进度曲线”替换线性 Lerp 的手感 |
+| Proximity | ✅ 绝对输出模式 | 曲线横轴为归一化距离（`Distance / MaxDistance`），纵轴直接是各轴 cm / 度输出（`bValueIsNormalized = false`）；距离先经 `FWeaponValueDriver` 平滑到外部目标 |
+
+---
+
+# Proximity Animator（`UWeaponAnimator_Proximity`）
+
+贴墙回缩效果，输入不经过 `FWeaponAnimEvalSpec` 和能力接口（见“Animator 查询”）：
+
+- **输入**：Blueprint 用 `FindAnimatorsByClass(UWeaponAnimator_Proximity::StaticClass())` 取得所有 Pose 的实例，对每个实例调用 `SetProximityDistance(Distance)`。
+- **距离语义**：`Distance` 是原始 cm，clamp 到 `[0, MaxDistance]`（0 = 贴墙，MaxDistance = 无回缩；`NaN` 按无回缩处理）。无墙时调用方传 `>= MaxDistance` 即可。
+- **平滑**：`TargetDistance` 先经 `FWeaponValueDriver::Drive`（`FWeaponProximityParams::DistanceDrive`，默认 `FWeaponDriveInterpParams`）平滑为当前距离，再 `T = Clamp(CurrentDistance / MaxDistance, 0, 1)` 采样曲线；6 个自由度共用同一条过渡。
+- **曲线**：`ProximityCurveTable` 用 `SampleCurveTransform`（`bTimeIsNormalized = true`，`bValueIsNormalized = false`），行名仍 `X / Y / Z / Roll / Pitch / Yaw`；横轴是归一化距离，纵轴直接是 cm / 度。
+- **初始 / 重置**：`Init` 与 `ResetState` 都回到 `MaxDistance`（无障碍、无回缩）；`ResetAnimatorStates()` 后需要调用方重新给距离。
+- **重建后的旧引用**：按契约调用方不缓存查找结果，每次设置前重新 `FindAnimatorsByClass`；`LoadAnimDefinition` 重建后旧实例失去 `RuntimePoses` 引用，由 GC 正常回收。
 
 ---
 
@@ -795,7 +830,8 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | 输入坐标系 | 已定：`InputVector` 是 aim 空间（组件做 world → aim 转换）；`ControlRotationDelta` 是角速度（度/秒，组件除以 `DeltaTime`） |
 | Bob 相位 | 已修：改为 `DeltaTime` 积分；放弃「跨 Pose 相位同步」（不同频率本来不可能同相） |
 | 默认值归属 | 已定：profile struct 的成员初始化器是唯一来源，params 构造函数只覆盖按 profile 不同的字段 |
-| 曲线方案 | **已实现**。用 `UCurveTable` 承载 6 个自由度的归一化曲线，行名固定为 `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`（一张表 = 一个效果）；曲线只提供**乘性形状**，幅度仍走手动原始值；读表与采样函数放在 `UWeaponAnimatorBase`。详见“曲线采样”一节 |
+| 曲线方案 | **已实现**。用 `UCurveTable` 承载 6 条曲线，行名固定为 `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`（一张表 = 一个效果）；`SampleCurveTransform` 的两个轴标志独立：`bTimeIsNormalized` 控制横轴是否 clamp 到 [0,1]，`bValueIsNormalized` 控制纵轴是形状系数（默认，Kick）还是绝对输出（`false`，Proximity）；读表与采样函数放在 `UWeaponAnimatorBase`。详见“曲线采样”一节 |
+| 低泛用性 animator 输入 | **已实现**：不走 EvalSpec / 能力接口，组件提供通用 `FindAnimatorsByClass`（返回所有 Pose 的实例数组），具体 animator 挂 BlueprintCallable 输入函数；调用方遍历全部实例、不跨 `LoadAnimDefinition` 缓存（重建后重新查询；按约定不持有引用时旧实例随 `RuntimePoses.Reset()` 由 GC 正常回收） |
 | 公开头的导出宏 | 已修：`Public/` 下所有 USTRUCT / UCLASS 都带 `WEAPONANIMPLUGIN_API`；`CoreUObject` / `Engine` 改为 public 依赖 |
 | 编辑器预览 | **未实现**：`OnConstruction` 构建 + `bTickInEditor` 待补；目前调参必须进 PIE |
 | 内容资产 | **未创建**：`Content/` 里还没有 `UWeaponAnimDefinition`，新系统尚未在编辑器 / PIE 里跑过 |

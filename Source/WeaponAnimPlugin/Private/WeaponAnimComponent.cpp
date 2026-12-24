@@ -277,6 +277,25 @@ void UWeaponAnimComponent::CollectInput(float DeltaTime)
 	EvalSpec.ControlRotationDelta = EvalSpec.ControlRotationDelta * (1.f / SafeDeltaTime);
 }
 
+TArray<UWeaponAnimatorBase*> UWeaponAnimComponent::FindAnimatorsByClass(TSubclassOf<UWeaponAnimatorBase> AnimatorClass) const
+{
+	TArray<UWeaponAnimatorBase*> Result;
+	UClass* QueryClass = AnimatorClass.Get();
+	if (!QueryClass || !QueryClass->IsChildOf(UWeaponAnimatorBase::StaticClass()))
+	{
+		return Result;
+	}
+
+	ForEachAnimator(RuntimePoses, [&Result, QueryClass](UWeaponAnimatorBase& Animator)
+	{
+		if (Animator.IsA(QueryClass))
+		{
+			Result.Add(&Animator);
+		}
+	});
+	return Result;
+}
+
 int32 UWeaponAnimComponent::FindPoseIndex(FName PoseName) const
 {
 	for (int32 Index = 0; Index < Poses.Num(); ++Index)
