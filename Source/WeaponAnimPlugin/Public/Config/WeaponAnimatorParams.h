@@ -34,22 +34,27 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimatorParamsBase
 	 * Named anchor (the config asset's anchor table) this animator's rotation is applied around;
 	 * None = no pivot correction (the animator rotates about its own origin).
 	 *
-	 * Every layer reads the same unified anchor position: Anchors[AnchorName] plus the global anchor
-	 * displacement of the whole pose, minus this layer's own contribution. This layer's own switch
-	 * never changes how it reads the anchor.
+	 * Every layer of the displacement group reads the same anchor position: Anchors[AnchorName] plus
+	 * the global anchor displacement of the whole pose, minus this layer's own contribution. A layer of
+	 * the fixed group reads the rest anchor instead. This layer's own switch never changes how it
+	 * reads the anchor.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
 	FName AnchorName;
 
 	/**
-	 * Whether this animator's displacement enters the shared global anchor displacement that every
-	 * layer of the pose reads. False (default) contributes nothing; true adds this layer's
-	 * parent-space displacement to the global anchor displacement, translating every anchor for all
-	 * layers - including the ones evaluated before this one. The layer itself never reads its own
-	 * contribution, so its own switch changes neither what it reads nor what it outputs.
+	 * Whether this animator's displacement enters the shared global anchor displacement that the
+	 * displacement group reads, and whether this animator belongs to that group at all. False
+	 * (default) does neither: the displacement does not enter the global displacement, and the layer
+	 * itself is not affected by the other layers - it pivots around the rest anchor and is decoupled
+	 * from the displacement group. True adds this layer's parent-space displacement to the global
+	 * anchor displacement, translating every anchor for the whole displacement group - including the
+	 * members evaluated before this one - and makes this layer read that displacement minus its own
+	 * contribution.
 	 *
 	 * The update is not gated on a usable AnchorName: a layer without a pivot can still move the
-	 * anchors for the other layers. Read once at Init; it is authored here, not switched at runtime.
+	 * anchors for the other group members. Read once at Init; it is authored here, not switched at
+	 * runtime.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
 	bool bAnchorDisplacement = false;

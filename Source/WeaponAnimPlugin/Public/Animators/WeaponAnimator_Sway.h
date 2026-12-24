@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Animators/WeaponValueDriver.h"
 #include "WeaponAnimatorBase.h"
 #include "WeaponAnimator_Sway.generated.h"
 
@@ -32,7 +33,7 @@ struct WEAPONANIMPLUGIN_API FWeaponSwayStruct
 	float SwayPitchMax = 15.f;
 };
 
-/** Sway animator params: the sway profile plus its smoothing rate */
+/** Sway animator params: the sway profile plus how the sway follows the aim input */
 USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponSwayParams : public FWeaponAnimatorParamsBase
 {
@@ -43,18 +44,25 @@ struct WEAPONANIMPLUGIN_API FWeaponSwayParams : public FWeaponAnimatorParamsBase
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sway")
 	FWeaponSwayStruct Sway;
 
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Sway")
-	float SwayInterpolationRate = 5.f;
+	/**
+	 * How the sway follows the aim input.
+	 *
+	 * The params type selects the integrator (see FWeaponValueDriver); the type is filled in by
+	 * FWeaponSwayParams, the rate keeps the default of the params struct it selects.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
+	TInstancedStruct<FWeaponDriveParamsBase> SwayDrive;
 };
 
 /**
  * Weapon sway: rotates against the aim rotation delta, clamped by the profile and
- * smoothed with an interp rate.
+ * smoothed by the value driver.
  *
  * Spec.ControlRotationDelta is an angular velocity (degrees per second), so the amplitude does
  * not change with the real frame rate.
  *
- * The profile is this animator's own params; per-stance or ADS variants are separate poses.
+ * The smoothing integrator is selected by FWeaponSwayParams::SwayDrive (see FWeaponValueDriver);
+ * the profile is this animator's own params, per-stance or ADS variants are separate poses.
  */
 UCLASS()
 class WEAPONANIMPLUGIN_API UWeaponAnimator_Sway : public UWeaponAnimatorBase
@@ -69,5 +77,6 @@ protected:
 	UPROPERTY()
 	FWeaponSwayParams Params;
 
-	FRotator CurrentSway = FRotator::ZeroRotator;
+	/** Current sway: one channel per axis (Pitch / Yaw / Roll) */
+	FWeaponDriveChannel RotationChannels[3];
 };

@@ -35,12 +35,13 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
  * Animation config asset: a set of pose entries plus the anchor table they reference.
  *
  * The anchors are rest points in the parent space (the space the pose output ends up in). Every
- * layer reads its anchor at Anchors[name] + the unified global anchor displacement of the pose
- * (minus its own contribution) and pivots around that parent-space point. A layer whose
- * bAnchorDisplacement switch is on adds its own parent-space displacement to that shared
- * displacement, which every layer reads - including the layers evaluated before it (all anchors
- * move together); rotation is compensated around the current anchor, displacement is not
- * compensated.
+ * layer of the displacement group reads its anchor at Anchors[name] + the unified global anchor
+ * displacement of the pose (minus its own contribution) and pivots around that parent-space
+ * point; the layers of the fixed group pivot around the rest anchor. A layer whose
+ * bAnchorDisplacement switch is on joins the displacement group: it adds its own parent-space
+ * displacement to the shared displacement (all anchors move together) and reads that displacement
+ * minus its own contribution; every layer, group or not, has its rotation compensated around its
+ * own anchor, while displacement itself is not compensated.
  *
  * Pure data, used as a read-only template by UWeaponAnimComponent::LoadAnimDefinition.
  */

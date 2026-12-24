@@ -65,8 +65,9 @@ public:
 	FName GetAnchorName() const { return AnchorName; }
 
 	/**
-	 * Whether this animator's displacement enters the shared global anchor displacement that every
-	 * layer of the pose reads, resolved from the params at Init.
+	 * Whether this animator's displacement enters the shared global anchor displacement that the
+	 * displacement group reads, and whether this animator belongs to that group at all, resolved
+	 * from the params at Init.
 	 *
 	 * Read by the component while it chains the pose; the animator itself never uses it.
 	 */
@@ -88,8 +89,8 @@ protected:
 
 	/**
 	 * Resolved from the params at Init. Read by the component to decide whether this layer's
-	 * displacement enters the shared global anchor displacement that every layer reads. The
-	 * animator itself never uses it.
+	 * displacement enters the shared global anchor displacement that the displacement group reads,
+	 * and whether this layer belongs to that group. The animator itself never uses it.
 	 */
 	bool bAnchorDisplacement = false;
 

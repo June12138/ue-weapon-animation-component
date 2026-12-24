@@ -302,15 +302,14 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex, FVector& OutAncho
 	//           the outer chain in front of layer i. The pivot correction never changes a rotation,
 	//           so this D is exactly the value the previous prefix-accumulating implementation ended
 	//           the chain with.
-	//   Pass 2  resolves every pivot against that unified D minus the layer's own contribution:
-	//             Pivot = Outer^-1(Anchors[Name] + D - OwnContribution) - L  ->  L' = L + P - Q*P
+	//   Pass 2  resolves the pivots: a layer whose switch is ON reads that unified D minus its own
+	//           contribution (it never reads its own displacement), a layer whose switch is off reads
+	//           zero and pivots around the rest anchor. The layers with the switch ON therefore form
+	//           the displacement group, which is decoupled from the fixed group (switch off).
+	//             Pivot = Outer^-1(Anchors[Name] + D_i) - L  ->  L' = L + P - Q*P
 	//
-	// A layer therefore never reads its own displacement (its own switch changes neither what it
-	// reads nor what it outputs), while every other layer - including the ones in front of it -
-	// reads the same D. All anchors move together with D, and the accumulation is independent of
-	// whether AnchorName resolves. The chain itself is untouched, so the final transform is still
-	// order dependent, and neither rotation nor the switch compensates displacement: an offset
-	// still moves the weapon.
+	// The chain itself is untouched, so the final transform is still order dependent, and neither
+	// rotation nor the switch compensates displacement: an offset still moves the weapon.
 	FVector AnchorDisplacement = FVector::ZeroVector;
 	OutAnchorDisplacement = FVector::ZeroVector;
 
@@ -377,9 +376,14 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex, FVector& OutAncho
 
 		const FTransform& Raw = RawTransformScratch[Index];
 
-		// Self-exclusion: a layer never reads its own displacement contribution. Without a usable
-		// anchor the layer has no pivot and rotates about its own origin.
-		const FVector ReadDisplacement = AnchorDisplacement - RawAnchorContributionScratch[Index];
+		// Only the displacement group reads the unified D: it reads it minus its own contribution, so a
+		// layer never reads its own displacement. A layer of the fixed group (switch off) reads zero: it
+		// pivots around the rest anchor and is completely decoupled from the displacement group, so the
+		// group's internal order cannot move its pivot.
+		// Without a usable anchor the layer has no pivot and rotates about its own origin.
+		const FVector ReadDisplacement = Animator->GetAnchorDisplacement()
+			? AnchorDisplacement - RawAnchorContributionScratch[Index]
+			: FVector::ZeroVector;
 		FVector Pivot = FVector::ZeroVector;
 		FVector AnchorBase = FVector::ZeroVector;
 		if (TryGetAnchor(Animator->GetAnchorName(), AnchorBase))

@@ -125,13 +125,15 @@ public:
 	/**
 	 * Effective anchor table in the parent space (the space the pose output ends up in).
 	 *
-	 * Anchors are named reference points. During a pose evaluation every layer reads the same
-	 * unified global anchor displacement D of the pose: Anchors[AnchorName] + D minus that layer's
-	 * own contribution; the component resolves that into the layer's pivot around a parent-space
-	 * fixed point. A layer's bAnchorDisplacement switch only decides whether its own displacement
-	 * enters that shared global displacement (all anchors translate together); it never changes how
-	 * the layer itself reads the anchor. Rotation is compensated around the current anchor;
-	 * displacement is not compensated.
+	 * Anchors are named reference points. During a pose evaluation the displacement group (the layers
+	 * whose bAnchorDisplacement switch is on) read the same unified global anchor displacement D of
+	 * the pose: Anchors[AnchorName] + D minus that layer's own contribution; the component resolves
+	 * that into the layer's pivot around a parent-space fixed point. The fixed group (switch off)
+	 * reads the rest anchor instead and is decoupled from the displacement group. The switch decides
+	 * both whether a layer's own displacement enters the shared global displacement (all anchors
+	 * translate together) and whether the layer takes part in that propagation; it never changes how
+	 * the layer itself reads the anchor. Every layer, group or not, has its rotation compensated
+	 * around its own anchor; displacement itself is never compensated.
 	 *
 	 * Loaded from AnimDefinition::Anchors when an asset is set (the asset is the authoring
 	 * source); otherwise the inline table below is used as-is. The table stays mutable at

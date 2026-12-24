@@ -8,6 +8,11 @@
 FWeaponSwayParams::FWeaponSwayParams()
 {
 	AssociatedAnimatorClass = UWeaponAnimator_Sway::StaticClass();
+
+	// The drive type is picked here, exactly like the animator class above; the rate keeps the
+	// default of the params struct it selects. The sway profile defaults live in
+	// FWeaponSwayStruct's member initializers, so every field has exactly one owner.
+	SwayDrive.InitializeAs<FWeaponDriveInterpParams>();
 }
 
 void UWeaponAnimator_Sway::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
@@ -33,7 +38,11 @@ FTransform UWeaponAnimator_Sway::Evaluate(const FWeaponAnimEvalSpec& Spec)
 		Params.Sway.SwayPitchMax * 0.5f);
 
 	const FRotator TargetSway(Pitch, Yaw, 0.f);
-	CurrentSway = FMath::RInterpTo(CurrentSway, TargetSway, Spec.DeltaTime, Params.SwayInterpolationRate);
+
+	// The driver owns the smoothing: the params type selects the integrator (RInterpTo by
+	// default, which is what this animator always used).
+	const FRotator CurrentSway = FWeaponValueDriver::Drive(RotationChannels, TargetSway, Spec.DeltaTime,
+	                                                       Params.SwayDrive);
 
 	Output = FTransform(CurrentSway, FVector::ZeroVector, FVector::OneVector);
 	return Super::Evaluate(Spec);
@@ -43,5 +52,5 @@ void UWeaponAnimator_Sway::ResetState()
 {
 	Super::ResetState();
 
-	CurrentSway = FRotator::ZeroRotator;
+	FWeaponValueDriver::SetChannels(RotationChannels, FRotator::ZeroRotator);
 }
