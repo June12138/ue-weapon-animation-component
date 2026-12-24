@@ -294,13 +294,23 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex, FVector& OutAncho
 	// The chain is built from the outside in: the first animator in the array is the outermost
 	// (final parent) transform, and every following animator is nested inside it.
 	//
-	// A single global anchor displacement D (parent space) is passed along the chain. Every layer
-	// reads its anchor at Anchors[Name] + D and pivots around that parent-space point:
-	//   Pivot = Outer^-1(Anchors[Name] + D) - L  ->  L' = L + P - Q*P
-	// The layer's own switch never affects its read; it only decides whether this layer's
-	// parent-space displacement (Outer.TransformVector(L)) is added to D for later layers. All
-	// anchors move together with D, and the update is independent of whether AnchorName resolves.
-	// Neither rotation nor the switch compensates displacement: an offset still moves the weapon.
+	// The anchor state is one global displacement vector D (parent space) for the whole pose, and it
+	// is resolved in two passes over the same cached raw transforms:
+	//
+	//   Pass 1  evaluates every animator exactly once, caches its raw transform and accumulates
+	//           D = sum over the layers whose switch is ON of R_i * L_i, where R_i is the rotation of
+	//           the outer chain in front of layer i. The pivot correction never changes a rotation,
+	//           so this D is exactly the value the previous prefix-accumulating implementation ended
+	//           the chain with.
+	//   Pass 2  resolves every pivot against that unified D minus the layer's own contribution:
+	//             Pivot = Outer^-1(Anchors[Name] + D - OwnContribution) - L  ->  L' = L + P - Q*P
+	//
+	// A layer therefore never reads its own displacement (its own switch changes neither what it
+	// reads nor what it outputs), while every other layer - including the ones in front of it -
+	// reads the same D. All anchors move together with D, and the accumulation is independent of
+	// whether AnchorName resolves. The chain itself is untouched, so the final transform is still
+	// order dependent, and neither rotation nor the switch compensates displacement: an offset
+	// still moves the weapon.
 	FVector AnchorDisplacement = FVector::ZeroVector;
 	OutAnchorDisplacement = FVector::ZeroVector;
 
@@ -311,29 +321,70 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex, FVector& OutAncho
 		return Outer;
 	}
 
-	for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimePoses[PoseIndex].Animators)
+	const TArray<TObjectPtr<UWeaponAnimatorBase>>& Animators = RuntimePoses[PoseIndex].Animators;
+
+	// Per-pose, per-frame scratch of the component: the raw transform of every layer and the
+	// displacement that layer contributes to D. Reused across poses and frames, never cached on an
+	// animator.
+	RawTransformScratch.SetNum(Animators.Num());
+	RawAnchorContributionScratch.SetNum(Animators.Num());
+
+	// Pass 1: evaluate once, cache the raw transform, accumulate the unified D. No anchor lookup
+	// happens here, so the accumulation is never gated on one.
+	//
+	// OuterRotationChain mirrors the outer chain of pass 2 with a zero translation and the same
+	// multiplication order, so OuterRotationChain.TransformVector(L) is exactly what
+	// Outer.TransformVector(L) would be in front of this layer. Building the prefix through a
+	// transform product instead of a quaternion product keeps that equality independent of the
+	// quaternion multiplication convention.
+	FTransform OuterRotationChain = FTransform::Identity;
+	for (int32 Index = 0; Index < Animators.Num(); ++Index)
 	{
+		UWeaponAnimatorBase* Animator = Animators[Index];
+		if (!Animator)
+		{
+			RawTransformScratch[Index] = FTransform::Identity;
+			RawAnchorContributionScratch[Index] = FVector::ZeroVector;
+			continue;
+		}
+
+		// The animator produces its own local transform only; the pivot is applied in pass 2.
+		const FTransform Raw = Animator->Evaluate(EvalSpec);
+		RawTransformScratch[Index] = Raw;
+
+		// The switch decides whether this layer's displacement enters the global D that every layer
+		// reads. A layer without a usable anchor still moves the weapon as a whole, and a muted layer
+		// returns identity, so its contribution is zero without a special branch.
+		const FVector Contribution = Animator->GetAnchorDisplacement()
+			? OuterRotationChain.TransformVector(Raw.GetLocation())
+			: FVector::ZeroVector;
+		RawAnchorContributionScratch[Index] = Contribution;
+		AnchorDisplacement += Contribution;
+
+		OuterRotationChain = FTransform(Raw.GetRotation(), FVector::ZeroVector, FVector::OneVector)
+			* OuterRotationChain;
+	}
+
+	// Pass 2: resolve every pivot against the unified D and chain the transforms. The cached raw
+	// transforms are reused; Evaluate is never called twice per frame.
+	for (int32 Index = 0; Index < Animators.Num(); ++Index)
+	{
+		UWeaponAnimatorBase* Animator = Animators[Index];
 		if (!Animator)
 		{
 			continue;
 		}
 
-		// The animator produces its own local transform only; the pivot is applied here.
-		const FTransform Raw = Animator->Evaluate(EvalSpec);
+		const FTransform& Raw = RawTransformScratch[Index];
 
-		// Read the current anchor state before this layer updates D; without a usable anchor the
-		// layer has no pivot and rotates about its own origin.
+		// Self-exclusion: a layer never reads its own displacement contribution. Without a usable
+		// anchor the layer has no pivot and rotates about its own origin.
+		const FVector ReadDisplacement = AnchorDisplacement - RawAnchorContributionScratch[Index];
 		FVector Pivot = FVector::ZeroVector;
 		FVector AnchorBase = FVector::ZeroVector;
 		if (TryGetAnchor(Animator->GetAnchorName(), AnchorBase))
 		{
-			Pivot = Outer.InverseTransformPosition(AnchorBase + AnchorDisplacement) - Raw.GetLocation();
-		}
-
-		// Update the shared anchor displacement for later layers (not gated on the anchor lookup).
-		if (Animator->GetAnchorDisplacement())
-		{
-			AnchorDisplacement += Outer.TransformVector(Raw.GetLocation());
+			Pivot = Outer.InverseTransformPosition(AnchorBase + ReadDisplacement) - Raw.GetLocation();
 		}
 
 		// Rotate around the pivot instead of around the origin: L' = L + P - Q*P

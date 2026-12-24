@@ -125,13 +125,13 @@ public:
 	/**
 	 * Effective anchor table in the parent space (the space the pose output ends up in).
 	 *
-	 * Anchors are named reference points. During a pose evaluation every layer reads the current
-	 * anchor position uniformly: Anchors[AnchorName] + the global anchor displacement accumulated
-	 * from earlier layers; the component resolves that into the layer's pivot around a parent-space
+	 * Anchors are named reference points. During a pose evaluation every layer reads the same
+	 * unified global anchor displacement D of the pose: Anchors[AnchorName] + D minus that layer's
+	 * own contribution; the component resolves that into the layer's pivot around a parent-space
 	 * fixed point. A layer's bAnchorDisplacement switch only decides whether its own displacement
-	 * updates that shared global displacement for later layers (all anchors translate together); it
-	 * never changes how the layer itself reads the anchor. Rotation is compensated around the
-	 * current anchor; displacement is not compensated.
+	 * enters that shared global displacement (all anchors translate together); it never changes how
+	 * the layer itself reads the anchor. Rotation is compensated around the current anchor;
+	 * displacement is not compensated.
 	 *
 	 * Loaded from AnimDefinition::Anchors when an asset is set (the asset is the authoring
 	 * source); otherwise the inline table below is used as-is. The table stays mutable at
@@ -171,6 +171,15 @@ private:
 	TArray<FTransform> PoseOutputs;
 	/** Final global anchor displacement of every pose for the current frame, parallel to PoseOutputs */
 	TArray<FVector> PoseAnchorDisplacements;
+
+	/**
+	 * Per-pose, per-frame scratch of EvaluatePose: the raw transform of every layer of the pose
+	 * being evaluated (written by pass 1) and the displacement that layer contributes to the global
+	 * anchor displacement (pass 2 subtracts it again). Reused across poses and frames so the two
+	 * passes never allocate; component state, never cached on an animator.
+	 */
+	TArray<FTransform> RawTransformScratch;
+	TArray<FVector> RawAnchorContributionScratch;
 
 	bool bAnimatorsBuilt = false;
 	bool bWarnedNotInitialized = false;
@@ -213,13 +222,17 @@ private:
 	bool TryGetAnchor(FName AnchorName, FVector& OutPosition) const;
 	int32 FindPoseIndex(FName PoseName) const;
 	/**
-	 * Evaluates one pose entry, chaining its animators (earlier = outer).
+	 * Evaluates one pose entry, chaining its animators (earlier = outer), in two passes over one
+	 * cached raw transform per animator.
 	 *
-	 * The component keeps a single per-frame global anchor displacement D, initially zero; every
-	 * layer reads Anchors[AnchorName] + D and resolves its pivot around that parent-space point:
-	 * Pivot = Outer^-1(Anchors[AnchorName] + D) - L. The layer's own bAnchorDisplacement switch only
-	 * decides whether its parent-space displacement is added to D for later layers, and that update
-	 * is not gated on the anchor lookup. OutAnchorDisplacement receives the final D of the pose.
+	 * Pass 1 evaluates every animator exactly once and accumulates the unified global anchor
+	 * displacement D of the pose: D = sum over the layers whose bAnchorDisplacement switch is ON of
+	 * R_i * L_i, where R_i is the rotation of the outer chain in front of layer i. The accumulation
+	 * is not gated on the anchor lookup. Pass 2 resolves every pivot against that same D minus the
+	 * layer's own contribution: Pivot = Outer^-1(Anchors[AnchorName] + D - OwnContribution) - L, so a
+	 * layer never reads its own displacement and the anchor it reads no longer depends on where the
+	 * ON layers sit in the array. Evaluate is never called twice per frame. OutAnchorDisplacement
+	 * receives D, whose value is unchanged from the previous prefix-accumulating implementation.
 	 */
 	FTransform EvaluatePose(int32 PoseIndex, FVector& OutAnchorDisplacement);
 	/**

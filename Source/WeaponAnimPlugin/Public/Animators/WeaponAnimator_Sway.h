@@ -6,7 +6,7 @@
 #include "WeaponAnimatorBase.h"
 #include "WeaponAnimator_Sway.generated.h"
 
-/** Sway parameters (ported from UCPP_WeaponAnimComponent_OLD) */
+/** Sway parameters (ported from the legacy single-component implementation) */
 USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponSwayStruct
 {

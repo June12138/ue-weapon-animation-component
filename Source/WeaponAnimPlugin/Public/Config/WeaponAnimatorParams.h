@@ -34,21 +34,22 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimatorParamsBase
 	 * Named anchor (the config asset's anchor table) this animator's rotation is applied around;
 	 * None = no pivot correction (the animator rotates about its own origin).
 	 *
-	 * Every layer reads the current anchor position uniformly: Anchors[AnchorName] plus the global
-	 * anchor displacement accumulated by earlier layers. This layer's own switch never changes how
-	 * it reads the anchor.
+	 * Every layer reads the same unified anchor position: Anchors[AnchorName] plus the global anchor
+	 * displacement of the whole pose, minus this layer's own contribution. This layer's own switch
+	 * never changes how it reads the anchor.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
 	FName AnchorName;
 
 	/**
-	 * Whether this animator's displacement updates the shared global anchor displacement for later
-	 * layers. False (default) leaves the anchor reference fixed in the parent space (current
-	 * behaviour); true adds this layer's parent-space displacement to the global anchor
-	 * displacement, translating every anchor for the layers evaluated after this one.
+	 * Whether this animator's displacement enters the shared global anchor displacement that every
+	 * layer of the pose reads. False (default) contributes nothing; true adds this layer's
+	 * parent-space displacement to the global anchor displacement, translating every anchor for all
+	 * layers - including the ones evaluated before this one. The layer itself never reads its own
+	 * contribution, so its own switch changes neither what it reads nor what it outputs.
 	 *
 	 * The update is not gated on a usable AnchorName: a layer without a pivot can still move the
-	 * anchors for later layers. Read once at Init; it is authored here, not switched at runtime.
+	 * anchors for the other layers. Read once at Init; it is authored here, not switched at runtime.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animator")
 	bool bAnchorDisplacement = false;

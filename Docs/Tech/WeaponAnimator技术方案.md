@@ -2,11 +2,11 @@
 
 ## 1. 背景与目标
 
-### 1.1 现状问题
+### 1.1 背景问题
 
-旧实现 `UCPP_WeaponAnimComponent_OLD` 是一个典型的“上帝组件”：
+早期实现（已删除）是一个典型的“上帝组件”，它的问题决定了本方案的设计取舍：
 
-- Base / Recoil / Bob / Sway / MovementOffset / Jump / Tilt / ADS 全部耦合在一个类中，代码 700+ 行。
+- Base / Recoil / Bob / Sway / MovementOffset / Jump / Tilt / ADS 全部耦合在一个类中。
 - 状态通过大量 `TMap<FName, FStruct>` 切换，配置散乱，难以维护。
 - 效果无法独立扩展，新增一种动画效果需要改动主类。
 - 组件直接持有并驱动 `WeaponRoot / Sight / CameraRoot`，输出与驱动耦合。
@@ -34,8 +34,8 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
   ├─ RuntimePoses           —— 运行时：TArray<FWeaponPoseRuntime>，加载时 NewObject 生成
   │    └─ UWeaponAnimatorBase     —— 逻辑 + 运行时状态（Evaluate / Init / ResetState）
   │         ├─ LocationOffset / RotationOffset（只产出原始变换；支点解析与矫正在组件 EvaluatePose 里完成）
-  │         ├─ AnchorName（仅被组件读取，用于读取 A₀(AnchorName) + D 并解析本层支点）
-  │         ├─ bAnchorDisplacement（per-animator bool，默认 false，getter GetAnchorDisplacement()；仅被组件读取：在读取本层支点后决定本层位移是否更新传给后续层的全局 D）
+  │         ├─ AnchorName（仅被组件读取，用于读取 A₀(AnchorName) + D_i 并解析本层支点）
+  │         ├─ bAnchorDisplacement（per-animator bool，默认 false，getter GetAnchorDisplacement()；仅被组件读取：决定本层位移是否进入**每一层都读取**的统一全局 D）
   │         ├─ UWeaponAnimator_FixedDelta —— 基座（放在数组首位）
   │         ├─ SwayAnimator / BobAnimator / KickAnimator / GradualAnimator / ...
   └─ FWeaponAnimEvalSpec    —— 每帧共享上下文（时间 / 朝向 / 输入）
@@ -48,7 +48,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | 只驱动 Transform（另有派生只读 D 读数） | 组件不碰任何场景组件，输出交给外部消费；`OutputAnchorDisplacement` 只是派生只读读数，不驱动任何东西 |
 | Animator 只产出原始变换 | Animator 只写自己的 `(Q, L)`；**支点解析 + 链式相乘由组件 `EvaluatePose` 负责**（外→内逐层解析），全局只有一处支点数学 |
 | 锚点集中管理 | 旋转中心以名字存放在资产级 `UWeaponAnimDefinition::Anchors` 表，Animator 只存 `FName`，避免多个 Animator 各存一份坐标造成漂移 |
-| 锚点是单一全局位移向量 | 每条 Pose 每帧以 `Anchors` 表里的 `A₀(name)`（父空间 rest 坐标）为各 anchor 初始点，维护**一个**当帧局部、父空间的全局位移向量 `D`（初值 0，不写回表）；任意时刻所有 anchor 的当前实际位置统一为 `A_cur(name) = A₀(name) + D`（同一个向量平移所有 anchor）。每层先用本层更新前的 `D`，若 `TryGetAnchor` 成功则读取 `A₀(AnchorName) + D` 并按父空间固定点解析支点 `P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i`、`T_i(p) = Q_i(p − P_i) + P_i + L_i`；**本层开关不参与本层读取**。per-animator `bool bAnchorDisplacement`（默认 `false`，基类 `GetAnchorDisplacement()`）在读取之后只决定本层位移是否更新传给后续层的全局 `D`：OFF 不变；ON 时 `D += O_i.RotateVector(L_i)`（平移所有 anchor）。**更新不以本层 anchor 查找成功为前提**：未配/未命中 anchor（`Pivot=0`）的 ON 层仍累加 `D`；`bActive=false` 的层 `L=0`，累加量为 0，无需特殊分支。不同 anchor 名共享同一 `D`、一起平移。所有开关 OFF（`D=0`）严格退化为现行行为 `F = Trans(T_accum) ∘ R_{A₀}(Q_0·…·Q_n)`；只补偿旋转、不补偿位移。旧 `EWeaponAnchorMode` / `AnchorMode` 两档实现已删除（`081dc62` / `08c4516` 仅作历史说明；旧资产残留 `AnchorMode` 属性加载时丢弃，重存即可清理） |
+| 锚点是单一全局位移向量 | 每条 Pose 每帧以 `Anchors` 表里的 `A₀(name)`（父空间 rest 坐标）为各 anchor 初始点，维护**一个**当帧局部、父空间的全局位移向量 `D`（初值 0，不写回表）；任意时刻所有 anchor 的当前实际位置统一为 `A_cur(name) = A₀(name) + D`（同一个向量平移所有 anchor）。**两遍 pass、复用缓存的原始变换（已实现，待编译 / 手算验证）**：pass 1 按数组顺序对每个 animator **恰好调用一次** `Evaluate`、把刚性 `(Q_i, L_i)` 缓存进本 Pose 本帧的临时数组，同时只累积**原始**旋转的前缀 `R_i`（支点矫正不改旋转，所以 `R_i` 就是外层链的旋转），`D = Σ_{i，开关 ON} R_i·L_i` —— **所有 ON 层的总和，不是前缀**；这一遍不查 anchor，累加也不以查找成功为前提。pass 2 复用缓存（**绝不二次 `Evaluate`**）：每层读取 `D_i = D −（开关_i ? R_i·L_i : 0）`（**自排除**：本层永远不读自己的位移贡献，所以本层开关既不改变本层读取、也不改变本层输出），`TryGetAnchor` 成功时 `P_i = Outer.InverseTransformPosition(A₀(AnchorName_i) + D_i) − L_i`、`T_i(p) = Q_i(p − P_i) + P_i + L_i`，未命中则 `P_i = 0`。**开关的含义是「本层位移进入每一层都读取的全局 `D`」**，因此 ON 层也会移动排在它**前面**的层的支点（回溯）；回溯只改支点（位移通道），量级 ≈ θ(rad) × ΔD 的模长，纯位移层不受影响，任何层的旋转都不变。**更新不以本层 anchor 查找成功为前提**：未配/未命中 anchor（`Pivot=0`）的 ON 层仍贡献 `D`；`bActive=false` 的层 `L=0`，贡献为 0，无需特殊分支。不同 anchor 名共享同一 `D`、一起平移；支点输入不再依赖 ON 层在数组中的位置，但**最终 Transform 仍然依赖顺序**（链式合成不可交换）。所有开关 OFF（`D=0`）严格退化为现行行为 `F = Trans(T_accum) ∘ R_{A₀}(Q_0·…·Q_n)`；只补偿旋转、不补偿位移。**`D` 的数值与含义相对现行实现不变**（支点矫正只改位置），`OutputAnchorDisplacement` / `PoseAnchorDisplacements` / 线性 `D` Blend / debug 双球语义全部不变。旧 `EWeaponAnchorMode` / `AnchorMode` 两档实现已删除（`081dc62` / `08c4516` 仅作历史说明；旧资产残留 `AnchorMode` 属性加载时丢弃，重存即可清理）。**状态：已实现（待编译 / 手算验证）** |
 | 锚点不产生第二条通道 | 锚点表与支点只是求值内部参考量；组件对外**驱动**仍然只有一个 Transform。求值结束时的全局 `D` 与 Transform 一起被 Blend，并以派生只读读数 `OutputAnchorDisplacement` 暴露（不驱动任何东西）；`Anchors` 表不进 Blend、不进冻结快照 |
 | 数据与逻辑分离 | params 用 `TInstancedStruct`（纯数据、值拷贝），逻辑与运行时状态放在 UObject animator；不再使用嵌套 Instanced UObject |
 | DA 只读数据源 + 加载期实例化 | 读 DA 的 params struct → 取 `AssociatedAnimatorClass` → `NewObject` 生成 animator → 把 params 作为只读副本传入 `Init()` |
@@ -79,7 +79,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 ### 3.1 UWeaponAnimComponent
 
 - 父类：`UActorComponent`
-- 类标记：`UCLASS(ClassGroup=(Custom), Blueprintable, meta=(BlueprintSpawnableComponent))`。`UActorComponent` 自身只标了 `BlueprintType`，所以这里**必须显式加 `Blueprintable`**，否则蓝图无法派生（之前的 `BP_WeaponAnimComponent` 只能继续继承旧组件）
+- 类标记：`UCLASS(ClassGroup=(Custom), Blueprintable, meta=(BlueprintSpawnableComponent))`。`UActorComponent` 自身只标了 `BlueprintType`，所以这里**必须显式加 `Blueprintable`**，否则蓝图无法派生
 - 职责：驱动求值、管理 Pose 切换与 Blend、对外输出 Transform。
 
 | 成员 | 类型 | 说明 |
@@ -99,7 +99,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | OutputAnchorDisplacement | `FVector` | 与 `OutputTransform` 同帧的最终混合后全局 anchor 位移（`UPROPERTY(BlueprintReadOnly, VisibleAnywhere)`；派生只读读数，任意 anchor 当前实际位置 = `Anchors[name] + OutputAnchorDisplacement`；**不驱动任何东西**） |
 | bIsTransitioning | `bool` | 是否正在过渡 |
 | EvalSpec | `FWeaponAnimEvalSpec` | 每帧组装 |
-| Anchors | `UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FVector>` | **生效**锚点表（**父空间**，rest 帧初始值 `A₀`）；有 `AnimDefinition` 时由 `AnimDefinition->Anchors` 整体覆盖，否则用内联值。求值时的全局位移 `D`（各 anchor 当前实际位置为 `A₀(name) + D`）是 `EvaluatePose` 局部变量，不存回本表；结束时作为 `PoseAnchorDisplacements[PoseIndex]` 缓存，混合后以 `OutputAnchorDisplacement` 暴露（派生只读读数） |
+| Anchors | `UPROPERTY(EditAnywhere, BlueprintReadOnly) TMap<FName, FVector>` | **生效**锚点表（**父空间**，rest 帧初始值 `A₀`）；有 `AnimDefinition` 时由 `AnimDefinition->Anchors` 整体覆盖，否则用内联值。求值时的全局位移 `D`（各 anchor 当前实际位置为 `A₀(name) + D`）是 `EvaluatePose` 局部变量，不存回本表；它是**所有开关 ON 层的总和**（与 ON 层在数组中的位置无关），结束时作为 `PoseAnchorDisplacements[PoseIndex]` 缓存，混合后以 `OutputAnchorDisplacement` 暴露（派生只读读数） |
 | DebuggerOriginComponent | `TWeakObjectPtr<USceneComponent>` | 调试绘制的目标坐标系组件（弱引用，目标销毁即停止绘制）；未挂调试器时为空 |
 | DebuggerSocketName | `FName` | 调试绘制的 socket 名；目标组件上存在该 socket 时用 socket 坐标系 |
 
@@ -114,7 +114,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 | `IsInitialized()` | animator 是否已构建；事件入口在此之前会丢弃事件并 Warning 一次 |
 | `SetTargetPose(PoseName, TransitionTime)` | 切换目标 Pose，**双冻结**当前 `OutputTransform` → `TransitionFromTransform` 与当前 `OutputAnchorDisplacement` → `TransitionFromAnchorDisplacement`，alpha 归零 |
 | `Fire()` / `JumpStart()` / `JumpMidAir()` / `JumpEnd()` / `SetTilt(Dir)` | 事件广播，遍历接口缓存 |
-| `GetAnchorPosition()` / `SetAnchorPosition()` | 锚点表读写（读初始值 `A₀` / 写表的初始值）；`EvaluatePose` 内部维护当帧局部全局位移 `D`，按 `A₀(AnchorName) + D` 解析各层支点 |
+| `GetAnchorPosition()` / `SetAnchorPosition()` | 锚点表读写（读初始值 `A₀` / 写表的初始值）；`EvaluatePose` 内部维护当帧局部全局位移 `D`，每层按 `A₀(AnchorName) + D_i`（`D_i = D` 减去本层自身贡献）解析支点 |
 | （已删除）`GetEffectiveAnchorPosition` | 旧派生读数已删；取而代之的是组件状态读数 `OutputAnchorDisplacement`（与 `OutputTransform` 同帧的混合后全局 `D`，只读，`Anchors[name] + OutputAnchorDisplacement` = 任意 anchor 当前实际位置）。`Anchors` 表本身与求值中的逐层 `D` 不写回；debug 对每个 anchor 画原位黄球与位移后青球（`Anchors[name] + OutputAnchorDisplacement`，见 §3.1 调试绘制） |
 | `GetPoseBlendPivot(PoseIndex, To)` | **旧 pinned blend 留档已作废、不再计划启用（不再按新模型重推）**；当前未实现、不启用，详见 §4.1 |
 | `AttachDebugger(OriginComponent, SocketName)` / `DetachDebugger()` | 调试绘制：持续把所有锚点画在目标坐标系里（详见下节） |
@@ -125,7 +125,7 @@ UWeaponAnimComponent        —— 驱动求值、Pose 切换与 Blend、输出 
 Tick:
   1. 更新 DeltaTime
   2. CollectInput(DeltaTime)                  // aim 朝向 + 角速度差值（除以 DeltaTime）、CMC 输入向量（world → aim）
-  3. EvaluateAllPoses()                       // 每个 Pose 各求值一次：维护单一全局 anchor 位移向量 D + 统一解析支点 + 链式相乘；结果缓存进 PoseOutputs（Transform）与平行的 PoseAnchorDisplacements（结束时的 D，每 Pose 一个 FVector）
+  3. EvaluateAllPoses()                       // 每个 Pose 各求值一次：两遍 pass 复用缓存的原始变换（pass 1 累积统一全局 anchor 位移向量 D，pass 2 统一解析支点 + 链式相乘）；结果缓存进 PoseOutputs（Transform）与平行的 PoseAnchorDisplacements（结束时的 D，每 Pose 一个 FVector）
   4. TransitPose(DeltaTime)                   // 推进 PoseTransitionAlpha；到 1 时 ActivePoseIndex = TargetPoseIndex
   5. Final = BlendTransforms(TransitionFromTransform, PoseOutputs[TargetPoseIndex], PoseTransitionAlpha)   // Transform plain blend：location lerp + quat slerp
      FinalD = FMath::Lerp(TransitionFromAnchorDisplacement, PoseAnchorDisplacements[TargetPoseIndex], PoseTransitionAlpha)   // anchor 位移同 alpha 线性插值（ε/瞬切与 Transform 一致）
@@ -145,25 +145,27 @@ Tick:
 - **组件上是生效表**：`UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Anchor") TMap<FName, FVector> Anchors`。`LoadAnimDefinition` 在有 DA 时用 `AnimDefinition->Anchors` **整体覆盖**它（与 `Poses` 同一套语义：DA 是权威源），没有 DA 时用内联的值。
 - 运行期 `SetAnchorPosition` 改的是生效表，**不会脏化资产**；但再次 `LoadAnimDefinition` 会被 DA 的表覆盖掉。
 - 接口：
-  - `UFUNCTION(BlueprintCallable) FVector GetAnchorPosition(FName) const`；未注册返回 `ZeroVector`。注意实际求值走的是 `TryGetAnchor`：未命中 ⇒ `Pivot = 0` ⇒ 该层绕**本层自身**原点旋转（不是绕父空间原点），但**不阻断全局 `D` 的更新**（开关 ON 仍累加 `D`）。
+  - `UFUNCTION(BlueprintCallable) FVector GetAnchorPosition(FName) const`；未注册返回 `ZeroVector`。注意实际求值走的是 `TryGetAnchor`：未命中 ⇒ `Pivot = 0` ⇒ 该层绕**本层自身**原点旋转（不是绕父空间原点），但**不阻断全局 `D` 的更新**（开关 ON 仍计入 `D`）。
   - `UFUNCTION(BlueprintCallable) void SetAnchorPosition(FName, FVector)`；由外部（动画机 / 挂点同步 / 子类封装）运行时刷新，组件自身不写。
 - const 约定：锚点查询为 `const`；`UWeaponAnimatorBase::Evaluate` **不是** `const`（会写 `Output` 与持续型 Animator 的内部状态），不要为了“可读”给它加 `const`。
-- 引用：Animator 只存 `FName AnchorName` + per-animator `bool bAnchorDisplacement`（默认 `false`，`GetAnchorDisplacement()`；自己都不读）。**组件在 `EvaluatePose` 里按 `AnchorName` 读取 `A₀(AnchorName) + D`，统一按父空间固定点解析成该层的支点**。DA 里的 Pose / Animator **只保存锚点名字与开关**，坐标随武器型号/挂点变化，因此同一份 DA 可在不同武器上复用。
-- **语义（单一全局 anchor 位移向量沿链传递）**：
-  - **澄清：一个全局向量就能描述所有 anchor 位移，不是 per-anchor map。** 开启 anchor 位移的 animator 使武器**整体**产生位移，后续 animator 不一定引用同一个 anchor，但**所有 anchor 都应一起被位移**。因此所有 anchor 共享同一个 `FVector D`（`A_cur(name) = A₀(name) + D`）；整个 Pose 每帧只有一个 `D`，`PoseAnchorDisplacements` 每 Pose 也只存一个 `FVector`，**不按 anchor 名维护状态**。
+- 引用：Animator 只存 `FName AnchorName` + per-animator `bool bAnchorDisplacement`（默认 `false`，`GetAnchorDisplacement()`；自己都不读）。**组件在 `EvaluatePose` 的 pass 2 里按 `AnchorName` 读取 `A₀(AnchorName) + D_i`（`D_i` = 统一全局 `D` 减去本层自身的位移贡献），统一按父空间固定点解析成该层的支点**。DA 里的 Pose / Animator **只保存锚点名字与开关**，坐标随武器型号/挂点变化，因此同一份 DA 可在不同武器上复用。
+- **语义（统一全局 anchor 位移：两遍 pass 读同一个 `D`；已实现，待编译 / 手算验证）**：
+  - **状态**：已实现（待编译 / 手算验证）。实现把每层的原始变换与自身贡献缓存进组件的两个暂存数组（`RawTransformScratch` / `RawAnchorContributionScratch`，跨 Pose / 跨帧复用），并用只带旋转的变换链累积旋转前缀（乘序与 `Outer = T * Outer` 相同）。
+  - **澄清：一个全局向量就能描述所有 anchor 位移，不是 per-anchor map。** 开启 anchor 位移的 animator 使武器**整体**产生位移，其它 animator 不一定引用同一个 anchor，但**所有 anchor 都应一起被位移**。因此所有 anchor 共享同一个 `FVector D`（`A_cur(name) = A₀(name) + D`）；整个 Pose 每帧只有一个 `D`，`PoseAnchorDisplacements` 每 Pose 也只存一个 `FVector`，**不按 anchor 名维护状态**。
   - **初始 `A₀`**：每条 Pose 每帧求值开始时，每个 anchor 的初始位置是 `Anchors` 表里的 `A₀(name)`（父空间 rest 坐标）。
-  - **全局位移 `D`**：求值时在 `EvaluatePose` 内维护**一个当帧局部、父空间**的全局位移向量 `D`（`AnchorDisplacement`，初值 `(0,0,0)`）；**每帧每 Pose 独立初始化，不持久化、不写回 `Anchors`**。任意时刻所有 anchor 的当前实际位置统一为 `A_cur(name) = A₀(name) + D`（同一个向量平移所有 anchor）。求值结束时该 `D` 即该 Pose 的 `AnchorDisplacement`，与最终 Transform 一起产出并缓存进 `PoseAnchorDisplacements`（每 Pose 一个 `FVector`）。
-  - **统一读取**：每层先用本层更新前的 `D`，若 `TryGetAnchor` 成功则读取 `A₀(AnchorName) + D`，统一按父空间固定点解析：`P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i`，`T_i(p) = Q_i(p − P_i) + P_i + L_i`。**本层自己的开关不参与本层读取/支点解析**；前序层改过 `D` 后，后续层无论自身开/关都读取自己的 `A₀(自己名字) + D`。
-  - **开关的唯一作用（传递语义）**：在读取本层支点之后，只决定本 Animator 的位移是否更新传给后续层的全局 `D`：OFF（默认）`D` 不变；ON 时 `D += O_i.RotateVector(L_i)`（本层位移映射到父空间；旋转绕当前 anchor 发生、不额外移动 anchor 位置，所以只累加位移），把**所有** anchor 一起平移同样一步。
-  - **更新不以 anchor 查找成功为前提**：即使本层 `AnchorName` 为空/未命中（不做支点矫正，`Pivot = 0`），只要开关 ON 仍要把本层位移累加进全局 `D`（它的位移移动了武器整体，后续用其它 anchor 的层必须看到）；`bActive = false` 的层 Raw 为 identity（`L=0`），累加量为 0，无需特殊分支。
-  - **不同 anchor 名共享同一个 `D`**：所有 anchor 一起被同一 `D` 平移，不是「互不影响」；后续层无论自身开关开/关，都读取当时的 `A₀(自己名字) + D`。前序层更新 `D` 不回溯影响前序层，也不改变本层读取的 anchor 值。
-  - **链级关系**：所有开关 OFF（默认）时 `D=0`，严格退化为现行行为/公式 `F = Trans(T_accum) ∘ R_{A₀}(Q_0·…·Q_n)`；有层 ON 时，第 j 层读到 `D^(j) = Σ_{i<j，开关 ON} O_i.RotateVector(L_i)`（对所有 anchor 同一 `D`），靠后的层（更内层）按被前序层位移更新过的 `A₀ + D` 解析支点。开关不回溯影响前序层，也不改变本层读取的 anchor 值。
-- **只补偿旋转、不补偿位移**：链上任何位移（本层 `L_i` 与外层位移）都会把武器上的锚点材料点推离父空间参考点。开关 OFF 保证的是「本层旋转中心恒为父空间当前 `A_cur`」；开关 ON 只是把本层位移累加进传给后续层的全局 `D`（平移所有 anchor），让后续层绕移动后的当前 anchor 位置转，**不会把准星钉在屏幕上**，也不会抹掉位移。因此「把准星配成锚点 + 各层开关 OFF（默认）」只保证**旋转**不动当前父空间 `A₀`；平移类偏移（ADS 摆位 / bob / kick offset / Gradual 推枪）仍然会有意挪动准星，瞄准 Pose 要用更小的幅度。想要「准星钉死屏幕中心」是另一件事（位移补偿），不在本机制范围内。
-- **字段命名（已实现）与迁移说明**：per-animator `bool bAnchorDisplacement = false`（`UPROPERTY(EditAnywhere, BlueprintReadOnly)`，在 `FWeaponAnimatorParamsBase` 上），`UWeaponAnimatorBase::Init` 读入并暴露 `GetAnchorDisplacement()`。**旧的 `EWeaponAnchorMode { ParentFixed, FollowWeapon }` / `AnchorMode` 枚举、字段以及 `EvaluatePose` 的 `bFollowWeapon` 分支已全部移除**（`081dc62` / `08c4516` 的旧两档实现把开关错做成了“本层支点取法”，仅作历史说明）。旧资产（如 WAD_Test）残留的 `AnchorMode` 序列化属性没有对应字段，加载时按 unknown property 丢弃，重存资产即可清理；新 `bAnchorDisplacement` 默认 `false` 等价旧默认行为，旧的 FollowWeapon 值不再存在，需要位移传递的层重新勾选 `bAnchorDisplacement`。
-- 缺失降级：`AnchorName == NAME_None` 或查表未命中 ⇒ **不做支点矫正**（`Pivot = 0`），该层退化为绕自身原点旋转，不影响其它 Animator 的支点解析（与改造前一致），但**不阻断全局 `D` 的更新**（开关 ON 仍累加 `D`，后续层仍能看到武器整体的位移）。锚点显式配在 `(0,0,0)` 则是正常情况（锚点就是父空间原点这个点），不需要 `IsNearlyZero` 之类的短路。
+  - **全局位移 `D`（所有 ON 层的总和）**：求值时在 `EvaluatePose` 内维护**一个当帧局部、父空间**的全局位移向量 `D`（`AnchorDisplacement`，初值 `(0,0,0)`）；**每帧每 Pose 独立初始化，不持久化、不写回 `Anchors`**。pass 1 按数组顺序对每个 animator **恰好调用一次** `Evaluate`、把刚性 `(Q_i, L_i)` 缓存进本 Pose 本帧的临时数组，同时只累积**原始**旋转的前缀 `R_i`（支点矫正不改旋转，所以 `R_i` 就是外层链的旋转），并对每个开关 ON 的层累加 `R_i·L_i`：`D = Σ_{i，开关 ON} R_i·L_i` —— **总和，不是前缀**。这一遍不查 anchor，累加也不以查找成功为前提。任意时刻所有 anchor 的当前实际位置统一为 `A_cur(name) = A₀(name) + D`（同一个向量平移所有 anchor）。求值结束时该 `D` 即该 Pose 的 `AnchorDisplacement`，与最终 Transform 一起产出并缓存进 `PoseAnchorDisplacements`（每 Pose 一个 `FVector`）。
+  - **统一读取（自排除）**：pass 2 复用缓存的原始变换（**绝不二次 `Evaluate`**）。每层读取 `D_i = D −（开关_i ? R_i·L_i : 0）` —— **本层永远不读自己的位移贡献，所以本层开关既不改变本层读取、也不改变本层输出**；若 `TryGetAnchor` 成功则读取 `A₀(AnchorName) + D_i`，统一按父空间固定点解析：`P_i = O_i⁻¹(A₀(AnchorName) + D_i) − L_i`，`T_i(p) = Q_i(p − P_i) + P_i + L_i`，未命中则 `P_i = 0`。**每一层读的都是同一个统一 `D`（减去自身贡献）**，与该层在数组中的位置、也与其它层开关在哪里无关。
+  - **开关的唯一作用（进入统一 `D`）**：per-animator `bool bAnchorDisplacement`（默认 `false`，基类 `GetAnchorDisplacement()`）只决定本 Animator 的位移是否进入**每一层都读取**的全局 `D`：OFF（默认）不贡献；ON 时 `D` 含本层的 `R_i·L_i`（本层位移映射到父空间；旋转绕当前 anchor 发生、不额外移动 anchor 位置，所以只累加位移），把**所有** anchor 一起平移同样一步。**它不再表示「本层位移交给后续层」**。
+  - **回溯（retroaction）**：ON 层也会移动排在它**前面**的层的支点。回溯只改支点、即只改**位移通道**：对某层的影响量级 ≈ `|(I − Q)·ΔD| ~ θ(rad)·|ΔD|`，纯位移层（`Q = I`）完全不受影响，**任何层的旋转都不会改变**。
+  - **更新不以 anchor 查找成功为前提**：即使本层 `AnchorName` 为空/未命中（不做支点矫正，`Pivot = 0`），只要开关 ON 仍要把本层位移计入全局 `D`（它的位移移动了武器整体，其它用别的 anchor 的层必须看到）；`bActive = false` 的层 Raw 为 identity（`L=0`），贡献为 0，无需特殊分支。
+  - **不同 anchor 名共享同一个 `D`**：所有 anchor 一起被同一 `D` 平移，不是「互不影响」；每层无论自身开关开/关，都读取 `A₀(自己名字) + D_i`。
+  - **链级关系**：所有开关 OFF（默认）时 `D=0`，严格退化为现行行为/公式 `F = Trans(T_accum) ∘ R_{A₀}(Q_0·…·Q_n)`（逐位等价第一版）；有层 ON 时 `D = Σ_{i，开关 ON} R_i·L_i`（对所有 anchor 同一 `D`），每层按 `A₀(自己名字) + D_i` 解析支点，**支点输入不再依赖 ON 层在数组中的位置**；但**最终 Transform 仍然依赖顺序**（链式合成不可交换），评估顺序仍必须外→内。`D` 的数值与含义相对现行实现不变（支点矫正只改位置）。
+- **只补偿旋转、不补偿位移**：链上任何位移（本层 `L_i` 与外层位移）都会把武器上的锚点材料点推离父空间参考点。开关 OFF 保证的是「本层旋转中心恒为父空间当前 `A_cur`」；开关 ON 只是把本层位移放进**每一层都读取**的全局 `D`（平移所有 anchor），让所有层（含排在它前面的层）绕移动后的当前 anchor 位置转，**不会把准星钉在屏幕上**，也不会抹掉位移。因此「把准星配成锚点 + 各层开关 OFF（默认）」只保证**旋转**不动当前父空间 `A₀`；平移类偏移（ADS 摆位 / bob / kick offset / Gradual 推枪）仍然会有意挪动准星，瞄准 Pose 要用更小的幅度。想要「准星钉死屏幕中心」是另一件事（位移补偿），不在本机制范围内。
+- **字段命名（已实现）与迁移说明**：per-animator `bool bAnchorDisplacement = false`（`UPROPERTY(EditAnywhere, BlueprintReadOnly)`，在 `FWeaponAnimatorParamsBase` 上），`UWeaponAnimatorBase::Init` 读入并暴露 `GetAnchorDisplacement()`。**旧的 `EWeaponAnchorMode { ParentFixed, FollowWeapon }` / `AnchorMode` 枚举、字段以及 `EvaluatePose` 的 `bFollowWeapon` 分支已全部移除**（`081dc62` / `08c4516` 的旧两档实现把开关错做成了“本层支点取法”，仅作历史说明）。旧资产（如 WAD_Test）残留的 `AnchorMode` 序列化属性没有对应字段，加载时按 unknown property 丢弃，重存资产即可清理；新 `bAnchorDisplacement` 默认 `false` 等价旧默认行为，旧的 FollowWeapon 值不再存在，需要位移进入全局 `D` 的层重新勾选 `bAnchorDisplacement`。
+- 缺失降级：`AnchorName == NAME_None` 或查表未命中 ⇒ **不做支点矫正**（`Pivot = 0`），该层退化为绕自身原点旋转，不影响其它 Animator 的支点解析（与改造前一致），但**不阻断全局 `D` 的更新**（开关 ON 仍计入 `D`，其它层仍能看到武器整体的位移）。锚点显式配在 `(0,0,0)` 则是正常情况（锚点就是父空间原点这个点），不需要 `IsNearlyZero` 之类的短路。
 - **加载期校验**：`BuildRuntimeAnimators` 收集所有 params 引用的**命名**锚点，未命中 `Anchors` 的去重后统一 Warning（现行代码已有，运行期零开销）。全局 `D` 语义下「开关 ON 但无有效 anchor」仍是有效配置（仍推动其它 anchor），**不新增此类 Warning**；旧两档实现的无名锚点 Warning 已随旧分支一并移除，当前只保留缺失/拼错命名锚点的 `MissingAnchors` Warning。拼错锚点名是最常见的配置错误，静默退化到「绕原点」很难查。
-- 矫正公式（**在组件里施加，统一无分支**）：`L' = L + (P − Q·P)`，其中 `P = O_i⁻¹(A₀(AnchorName) + D) − L_i`。展开：`T_i(p) = Q_i(p − O_i⁻¹(A₀ + D) + L_i) + O_i⁻¹(A₀ + D)`（**先按 `L` 平移、再绕父空间当前 anchor 旋转**）；`L_i` 会被本层及外层旋转转向。开关 ON 时另更新传给后续层的全局 `D += Outer.TransformVector(L_i)`（`Outer` 刚性，等价 `O_i.RotateVector(L_i)`，平移所有 anchor，且不以 anchor 查找成功为前提）。
-- 性能：每帧每 Pose 维护**一个 `FVector` 全局位移 `D`**（初值 0，无需 per-anchor map 或惰性初始化）+ 每层一次查表（`TryGetAnchor`）+ 一次支点解析（一次刚体求逆 + 一次旋转向量映射）+ 一次开关检查。`D` 与外层链 `O_i` 每帧都变，**不能**缓存到 Animator；只有锚点表本身变化才影响初始值。
+- 矫正公式（**在组件里施加，统一无分支**）：`L' = L + (P − Q·P)`，其中 `P = O_i⁻¹(A₀(AnchorName) + D_i) − L_i`（`D_i = D − 自身贡献`）。展开：`T_i(p) = Q_i(p − O_i⁻¹(A₀ + D_i) + L_i) + O_i⁻¹(A₀ + D_i)`（**先按 `L` 平移、再绕父空间当前 anchor 旋转**）；`L_i` 会被本层及外层旋转转向。开关 ON 时本层位移在 pass 1 里计入全局 `D += R_i·L_i`（`R_i` 是原始旋转前缀，等价 `O_i.RotateVector(L_i)`；平移所有 anchor，且不以 anchor 查找成功为前提）。
+- 性能（**已实现**）：**两遍 pass 复用缓存的原始变换** —— pass 1 每层一次 `Evaluate`（有状态，**绝不二次调用**）+ 缓存 `(Q_i, L_i)` 到本 Pose 本帧的临时数组 + 累积旋转前缀与 `D`（**这一遍不查 anchor**）；pass 2 每层**一次**查表（`TryGetAnchor`）+ 一次支点解析（一次刚体求逆 + 一次旋转向量映射）+ 一次开关检查（自排除用）。`D` 每帧都变，**不能**缓存到 Animator；缓存原始变换的临时数组是**组件的每帧状态**，也绝不放在 animator 上；只有锚点表本身变化才影响初始值。
 - **锚点读数**：`Anchors` 表里的原位点是父空间固定参考点、不受位移/旋转影响；`D` 不写回表。组件提供与 `OutputTransform` 同帧的派生只读读数 `OutputAnchorDisplacement`（`BlueprintReadOnly, VisibleAnywhere`，混合后的全局 `D`，任意 anchor 当前实际位置 = `Anchors[name] + OutputAnchorDisplacement`，可查询、已用于 debug 绘制，不驱动任何东西）。调试绘制对每个 anchor 画**两个球**：原位（黄球 + 名字）与位移后位置（青球，`Anchors[name] + OutputAnchorDisplacement`）；逐层旋转中心不绘制。
 
 #### 调试绘制（AttachDebugger）
@@ -229,51 +231,74 @@ Tick:
 > 已移除 `Base` / `BaseRotation` / `Pivot`：基准位姿由放在首位的 FixedDelta animator（及其 params）提供，旋转中心以命名锚点下放到各 Animator。Pose 不持有任何运行时对象。
 > 运行时 animator 不在 Pose 里，而是由组件加载时按 params 生成到 `RuntimePoses`（与 `Poses` 平行、同顺序）。
 
-#### 输出规则（链式合成 + 统一支点解析 + anchor 状态传递）
+#### 输出规则（链式合成 + 统一支点解析 + 统一全局 anchor 位移）
 
 Pose 不做加法，按数组顺序链式相乘（`UWeaponAnimComponent::EvaluatePose`）。求值时遍历的是 `RuntimePoses[PoseIndex].Animators`（运行时 animator，与 params 数组同序）。
 
-**每帧求值开始**：在 `EvaluatePose` 内部维护本 Pose 本帧局部的**一个**父空间全局位移向量 `D`（`AnchorDisplacement`，初值 `(0,0,0)`，**每帧每 Pose 独立初始化、非持久、不写回 `Anchors` 表**）。所有 anchor 的初始位置是 `Anchors` 表里的 `A₀(name)`（父空间 rest 坐标），任意时刻当前实际位置统一为 `A_cur(name) = A₀(name) + D`（同一个向量平移所有 anchor）。第 i 层先用本层更新前的 `D`，若 `TryGetAnchor` 成功则读取 `A₀(AnchorName) + D` 解析支点；随后（独立于查找是否成功）若本层“Anchor 位移开关”为 ON，则 `D += O_i.RotateVector(L_i)`，供后续（更内层）层读取；OFF 则 `D` 不变。**本层开关不参与本层读取/支点解析**。
+**每帧求值开始（两遍 pass；已实现，待编译 / 手算验证）**：在 `EvaluatePose` 内部维护本 Pose 本帧局部的**一个**父空间全局位移向量 `D`（`AnchorDisplacement`，初值 `(0,0,0)`，**每帧每 Pose 独立初始化、非持久、不写回 `Anchors` 表**）。所有 anchor 的初始位置是 `Anchors` 表里的 `A₀(name)`（父空间 rest 坐标），任意时刻当前实际位置统一为 `A_cur(name) = A₀(name) + D`（同一个向量平移所有 anchor）。**pass 1**：按数组顺序对每个 animator **恰好调用一次** `Evaluate`、把刚性 `(Q_i, L_i)` 缓存进本 Pose 本帧的临时数组，只累积**原始**旋转的前缀 `R_i`（支点矫正不改旋转，所以 `R_i` 就是外层链的旋转），并对每个开关 ON 的层累加 `R_i·L_i`：`D = Σ_{i，开关 ON} R_i·L_i`（**所有 ON 层的总和，不是前缀**；这一遍不查 anchor，累加也不以查找成功为前提）。**pass 2**：复用缓存的原始变换（**绝不二次 `Evaluate`**），每层读取 `D_i = D −（开关_i ? R_i·L_i : 0）`（**自排除**：本层永远不读自己的位移贡献，所以本层开关不改变本层读取与本层输出），`TryGetAnchor` 成功时按 `A₀(AnchorName) + D_i` 解析支点，未命中则 `P_i = 0`。实现里暂存数组是组件成员（`RawTransformScratch` / `RawAnchorContributionScratch`），跨 Pose / 跨帧复用。
 
-**支点统一由外层链解析**：第 i 个 Animator 的支点 `P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i` 依赖它之前累积的外层链 `O_i = T_0∘…∘T_{i−1}` 与读取时的 `D`，而评估第 i 个之前手里的 `Outer` 正好就是 `O_i`：
+**支点统一由外层链解析**：第 i 个 Animator 的支点 `P_i = O_i⁻¹(A₀(AnchorName) + D_i) − L_i` 依赖它之前累积的外层链 `O_i = T_0∘…∘T_{i−1}` 与读取时的 `D_i`，而评估第 i 个之前手里的 `Outer` 正好就是 `O_i`：
 
 ```cpp
 // 本 Pose 本帧局部状态：单一全局 anchor 位移向量 D（父空间，初值 0）
 FVector AnchorDisplacement = FVector::ZeroVector;
 
-FTransform Outer = FTransform::Identity;
-for (const UWeaponAnimatorBase* Animator : RuntimePoses[PoseIndex].Animators)  // 数组靠前 = 更外层（父级）
+// 本 Pose 本帧的临时数组（组件的每帧状态，绝不放在 animator 上）：缓存每层原始刚性 (Q_i, L_i) 与自身贡献
+struct FRawLayer
+{
+    FQuat Q;                 // 原始旋转
+    FVector L;               // 原始位移
+    FVector OwnContribution; // 开关 ON 时的 R_i·L_i（否则 0），供 pass 2 自排除
+    FName AnchorName;
+};
+TArray<FRawLayer> RawLayers;
+RawLayers.Reserve(RuntimePoses[PoseIndex].Animators.Num());
+
+// ── pass 1：每个 animator 恰好 Evaluate 一次，缓存原始变换并累积统一 D（不查 anchor）──
+FQuat RotationPrefix = FQuat::Identity;                    // 只累积原始旋转前缀（支点矫正不改旋转）
+for (UWeaponAnimatorBase* Animator : RuntimePoses[PoseIndex].Animators)  // 数组靠前 = 更外层（父级）；Evaluate 非 const
 {
     if (!Animator) { continue; }
 
-    const FTransform Raw = Animator->Evaluate(Spec);          // 原始 (Q_i, L_i)，Animator 不碰锚点
+    const FTransform Raw = Animator->Evaluate(Spec);       // 原始 (Q_i, L_i)，Animator 不碰锚点；有状态，绝不二次求值
 
-    // 先用本层更新前的 D 解析本层支点（与自身开关无关）
-    FVector Pivot = FVector::ZeroVector;                      // 未配 / 未命中锚点 = 绕本层原点
+    // 本层位移是否进入每一层都读取的全局 D（bAnchorDisplacement 开关）
+    // 不以 anchor 查找成功为前提：未配/未命中 anchor 的 ON 层也要计入 D，
+    // 否则其它使用别的 anchor 的层看不到武器整体的位移
+    // bActive=false 的层 Raw 为 identity（L=0），贡献为 0，无需特殊分支
+    const FVector OwnContribution = Animator->GetAnchorDisplacement()
+        ? RotationPrefix.RotateVector(Raw.GetLocation())   // R_i·L_i，R_i = 外层链旋转
+        : FVector::ZeroVector;
+    AnchorDisplacement += OwnContribution;                 // D = Σ_{i，开关 ON} R_i·L_i（总和，不是前缀）
+
+    RawLayers.Add({ Raw.GetRotation(), Raw.GetLocation(), OwnContribution, Animator->GetAnchorName() });
+    RotationPrefix = RotationPrefix * Raw.GetRotation();   // 下一个 R_i（乘序必须与链式 `Outer = T * Outer` 一致）
+}
+
+// ── pass 2：复用缓存的原始变换，用统一 D（减去自身贡献）解析每层支点并链式相乘 ──
+FTransform Outer = FTransform::Identity;
+for (const FRawLayer& Layer : RawLayers)
+{
+    // 自排除：本层永远不读自己的位移贡献，所以本层开关不改变本层读取与本层输出
+    const FVector ReadDisplacement = AnchorDisplacement - Layer.OwnContribution;   // D_i = D −（开关_i ? R_i·L_i : 0）
+
+    FVector Pivot = FVector::ZeroVector;                  // 未配 / 未命中锚点 = 绕本层原点
     FVector AnchorBase = FVector::ZeroVector;
-    if (TryGetAnchor(Animator->GetAnchorName(), AnchorBase))  // 从 Anchors 表取 A₀(name)，不写回表
+    if (TryGetAnchor(Layer.AnchorName, AnchorBase))        // 从 Anchors 表取 A₀(name)，不写回表
     {
-        Pivot = Outer.InverseTransformPosition(AnchorBase + AnchorDisplacement) - Raw.GetLocation();   // P_i = O_i⁻¹(A₀ + D) − L_i
+        Pivot = Outer.InverseTransformPosition(AnchorBase + ReadDisplacement) - Layer.L;   // P_i = O_i⁻¹(A₀ + D_i) − L_i
     }
 
-    // 本层位移是否更新传给后续层的全局 D（bAnchorDisplacement 开关）
-    // 独立于 anchor 查找是否成功：未配/未命中 anchor 的 ON 层也要把位移累加进 D，
-    // 否则后续使用其它 anchor 的层看不到武器整体的位移
-    // bActive=false 的层 Raw 为 identity（L=0），累加量为 0，无需特殊分支
-    if (Animator->GetAnchorDisplacement())
-    {
-        AnchorDisplacement += Outer.TransformVector(Raw.GetLocation());   // D += O_i.RotateVector(L_i)
-    }
-
-    const FTransform T(Raw.GetRotation(),
-                       Raw.GetLocation() + Pivot - Raw.GetRotation().RotateVector(Pivot));   // L' = L + (P − Q·P)
+    const FTransform T(Layer.Q,
+                       Layer.L + Pivot - Layer.Q.RotateVector(Pivot));   // L' = L + (P − Q·P)
 
     Outer = T * Outer;
 }
+OutAnchorDisplacement = AnchorDisplacement;               // D 的数值与含义与现行实现一致
 return Outer;
 ```
 
-> `Outer.TransformVector(L)` 在 `Outer` 刚体（Scale = 1）下等价于 `Outer.RotateVector(L)`；这里取本层更新前的 `Outer`（即 `O_i`）。
+> `R_i` 只累积**原始**旋转，且乘序与链式合成一致（`RotationPrefix = RotationPrefix * Q_i`，即 `R_i = Q_0·Q_1·…·Q_{i−1}`；链式 `Outer = T_i * Outer` 得到的 `O_i` 旋转也是这个顺序）：支点矫正只改位置、不改旋转，所以 `R_i` 就是外层链 `O_i` 的旋转，`R_i·L_i` 等价于现行实现的 `O_i.RotateVector(L_i)`（`Outer` 刚性，Scale = 1），因此 **`D` 的数值与含义相对现行实现不变**。乘序写反会让 `D` 在含旋转的层上偏离现行实现，落地时用“改动前后 `D` 逐位对拍”回归（见里程碑 6）。
 
 `FTransform` 的 `A * B` 是「先应用 A 再应用 B」（`T = Q(B)·T(A) + T(B)`），因此 `[Root, Sway, Bob]` 的嵌套是 `Bob ⊂ Sway ⊂ Root`：根就是最终父变换；同理 `T_i * Outer` = 先施加本层再施加外层链。**本层的入空间 = 内层链（数组里更靠后的层）作用后的空间**，只有最内层的入空间就是武器 rest 空间。
 
@@ -281,15 +306,17 @@ return Outer;
 
 ```
 O_i          = T_0 ∘ T_1 ∘ … ∘ T_{i−1}                 // 评估第 i 个之前的外层链
-D^(i)        = 第 i 层读取前的全局位移                 // 初值 0；= Σ_{k<i，开关 ON} O_k.RotateVector(L_k)
-A_cur^(i)(name) = A₀(name) + D^(i)                     // 对所有 anchor 同一个 D、一起平移
-B_i          = O_i⁻¹(A₀(AnchorName_i) + D^(i))         // 父空间当前 anchor → 本层输出空间
+R_i          = Q_0·Q_1·…·Q_{i−1}                       // 原始旋转前缀（乘序与 Outer = T_i * Outer 得到的 O_i 旋转一致）；支点矫正不改旋转 ⇒ R_i 就是 O_i 的旋转
+D            = Σ_{k，开关 ON} R_k·L_k                  // pass 1 一次算完：所有 ON 层的总和，与 ON 层的位置无关
+D_i          = D −（开关_i ? R_i·L_i : 0）             // pass 2 读取值：自排除，本层不读自己的贡献
+A_cur^(i)(name) = A₀(name) + D_i                        // 对所有 anchor 同一个 D_i、一起平移
+B_i          = O_i⁻¹(A₀(AnchorName_i) + D_i)            // 父空间当前 anchor → 本层输出空间
 P_i          = B_i − L_i                               // 扣掉本层自身位移
 T_i(p)       = Q_i·(p − P_i) + P_i + L_i
              = Q_i·(p − B_i + L_i) + B_i               // 先按 L_i 平移、再绕父空间当前 anchor 旋转
 
-// 全局位移更新（仅当开关 ON；不以 anchor 查找成功为前提；L=0 时累加量为 0）
-D            ← D + O_i.RotateVector(L_i)               // = Outer.TransformVector(L_i)，平移所有 anchor
+// 全局位移只在 pass 1 累加一次（不以 anchor 查找成功为前提；L=0 时贡献为 0）；
+// 求值结束时 OutAnchorDisplacement = D
 ```
 
 **所有开关 OFF（默认）的等价心智模型**：`D=0`、`A_cur(name)=A₀(name)`，每层支点按外层链拉回同一个父空间 `A₀`，因此与现行行为一致：
@@ -300,32 +327,32 @@ F = Trans(T_accum) ∘ R_{A₀}(Q_0·Q_1·…·Q_n)        // 所有开关 OFF�
 
 即所有旋转合成一个绕 `A₀` 的旋转、各层位移累积成父空间偏移 `T_accum`（内层位移仍被外层旋转转向）。
 
-**有层 ON 的链级关系**：第 j 层读取前的全局位移为 `D^(j) = Σ_{i<j，开关 ON} O_i.RotateVector(L_i)`（对所有 anchor 同一 `D`），任意 anchor 的读取值为 `A_cur^(j)(name) = A₀(name) + D^(j)`；开关不回溯改变前序层的 `T_i`，也不改变本层读取的 `A₀(name) + D`，只让**后续层**按被前序层位移更新过的当前 anchor 解析支点。一旦有层 ON，链上一般不存在单一固定旋转中心，不再声称任何全开链级单一公式。
+**有层 ON 的链级关系（目标语义）**：`D = Σ_{i，开关 ON} R_i·L_i`（对所有 anchor 同一 `D`，是**总和而非前缀**），每层的读取值为 `A_cur^(i)(name) = A₀(name) + D_i`（`D_i = D − 自身贡献`）。因此**任意位置的 ON 层都会影响所有层的支点 —— 包括排在它前面的层（回溯）**；回溯只改支点、即只改**位移通道**：对某层的影响量级 ≈ `|(I − Q)·ΔD| ~ θ(rad)·|ΔD|`，纯位移层（`Q = I`）不受影响，**任何层的旋转都不变**。支点输入不再依赖 ON 层在数组中的位置；但**最终 Transform 仍然依赖顺序**（链式合成不可交换）。一旦有层 ON，链上一般不存在单一固定旋转中心，不再声称任何全开链级单一公式。
 
 **位移项 `- L_i` 不可省**：本层自己的位移会把枪挪开，支点必须跟着挪同样的量，旋转中心才留在父空间当前 anchor 上。实测（300 组随机配置，全 OFF 默认行为）：带这一项 0 组违规，去掉则 300 组全部违规。
 
-**只补偿旋转、不补偿位移**：链上任何位移都会把武器上的锚点材料点推离父空间参考点（全 OFF 时准星落在 `A₀ + O_rot·Q·(A₀ − B + L)`）。开关 ON 换来的不是「准星不动」，而是把本层位移累加进传给后续层的全局 `D`（平移所有 anchor），让后续层绕移动后的当前 anchor 位置转；位移本身仍然存在。
+**只补偿旋转、不补偿位移**：链上任何位移都会把武器上的锚点材料点推离父空间参考点（全 OFF 时准星落在 `A₀ + O_rot·Q·(A₀ − B + L)`）。开关 ON 换来的不是「准星不动」，而是把本层位移放进**每一层都读取**的全局 `D`（平移所有 anchor），让所有层绕移动后的当前 anchor 位置转；位移本身仍然存在。
 
-**开关是逐层的**：本层开关只影响传给后续层的全局 `D`。前序层 ON 后，后续层无论自身开/关都读取自己的 `A₀(自己名字) + D`（本层开关不参与本层读取）。**纯位移层（`Q_i = I`）**本层变换恒为 `p + L_i`，但开关 ON 仍会累加 `D` 改变后续层支点，OFF 则不影响后续层；**纯旋转层（`L_i = 0`）**开关 ON 累加量为 0，开关无效果；**未配/未命中 anchor 不阻断 `D`**：只是本层不做支点矫正（`Pivot=0`），开关 ON 仍将自己的位移累加进 `D`，供后续使用其它 anchor 的层读取。
+**开关是逐层的**：本层开关只决定本层位移是否进入**每一层都读取**的全局 `D`（自排除：本层自己的开关不改变本层读取的 `D_i` 与本层输出）。**纯位移层（`Q_i = I`）**本层变换恒为 `p + L_i`，但开关 ON 仍把 `R_i·L_i` 计入 `D`，从而移动**所有层**（含排在它前面的层）的支点，OFF 则不贡献；**纯旋转层（`L_i = 0`）**开关 ON 贡献为 0，开关无效果；**未配/未命中 anchor 不阻断 `D`**：只是本层不做支点矫正（`Pivot=0`），开关 ON 仍将自己的位移计入 `D`，供其它使用别的 anchor 的层读取。
 
 | 边界情况 | 结果 |
 | --- | --- |
 | 只剩根（无效果） | 输出 = 根的 `Evaluate()` 结果（无旋转时支点矫正为 0） |
 | 数组中有 null 元素 | 跳过 |
-| 未配 / 未命中锚点 | **不做支点矫正**（`Pivot = 0`），该层绕自身原点旋转；但**不影响全局 `D` 的更新**（开关 ON 仍累加 `D`，供后续层读取）；不作为 Warning 目标；加载期已统一 Warning 缺失锚点名 |
-| 未配 / 未命中锚点 + 开关 ON | 退化为 `Pivot = 0`，但仍把本层位移累加进全局 `D`（平移所有 anchor），供后续层读取；该配置有效，**不新增**“开关 ON 但无有效 anchor” Warning |
+| 未配 / 未命中锚点 | **不做支点矫正**（`Pivot = 0`），该层绕自身原点旋转；但**不影响全局 `D` 的更新**（开关 ON 仍计入 `D`，供所有层读取）；不作为 Warning 目标；加载期已统一 Warning 缺失锚点名 |
+| 未配 / 未命中锚点 + 开关 ON | 退化为 `Pivot = 0`，但仍把本层位移计入全局 `D`（平移所有 anchor），供所有层读取；该配置有效，**不新增**“开关 ON 但无有效 anchor” Warning |
 | 锚点显式配在原点 | 正常情况：锚点是父空间原点这个点 |
-| 纯旋转（`L_i = 0`） | 开关 ON 累加量为 0，开关无效果；按读取到的 `A₀(自己名字) + D`（默认 `A₀`，前序 ON 则已移动）解析支点 |
-| 外层有位移 + 内层旋转（全 OFF 默认） | 内层仍绕**原始**父空间 `A₀(自己名字)` 转（支点不随外层位移漂移，等价现行行为）；外层开关 ON 时内层读取 `A₀(自己名字) + O_outer.RotateVector(L_outer)`，绕移动后的当前 anchor 转 |
-| 前序层 ON + 本层 OFF | 本层仍读取被前序层更新后的 `A₀(自己名字) + D`，但不为后续层继续更新 `D` |
-| 前序层 OFF + 本层 ON | 本层读取 `A₀(自己名字)`；本层位移更新 `D` 供后续层读取 |
-| 前序层 ON（引用其它 anchor 名） | 不同 anchor 名共享同一 `D`：本层读 `A₀(自己名字) + D`，所有 anchor 一起平移 |
-| 纯位移层（`Q_i = I`） | 本层恒为纯平移 `p + L_i`；开关 ON 仍为后续层累加全局 `D`（影响所有 anchor），开关 OFF 不影响后续层 |
-| `bActive = false` | 本层贡献 identity（`L=0`、`Q=I`），累加量为 0（无需特殊分支，不会改变 `D`）；即使开关 ON 也相当于不变；后续层看到此前已累积的 `D` |
+| 纯旋转（`L_i = 0`） | 开关 ON 贡献为 0，开关无效果；按读取到的 `A₀(自己名字) + D_i`（默认 `A₀`，其它层 ON 则已移动）解析支点 |
+| 外层有位移 + 内层旋转（全 OFF 默认） | 内层仍绕**原始**父空间 `A₀(自己名字)` 转（支点不随外层位移漂移，等价现行行为）；外层开关 ON 时内层读取 `A₀(自己名字) + D_inner`（`D_inner = D`），绕移动后的当前 anchor 转 |
+| 其它层 ON（含排在后面的层）+ 本层 OFF | 本层仍读取被统一 `D` 移动后的 `A₀(自己名字) + D_i`（`D_i = D`），但不把自己的位移计入 `D` |
+| 其它层 OFF + 本层 ON | 本层读取 `A₀(自己名字)`（`D_i = 0`）；本层位移进入全局 `D`，**所有层**（含排在它前面的层）的支点随之移动（回溯，只改位移通道），但本层自身的读取与输出不变 |
+| 其它层 ON（引用其它 anchor 名） | 不同 anchor 名共享同一 `D`：本层读 `A₀(自己名字) + D_i`，所有 anchor 一起平移 |
+| 纯位移层（`Q_i = I`） | 本层恒为纯平移 `p + L_i`（不受任何支点影响）；开关 ON 仍把 `R_i·L_i` 计入全局 `D`（影响所有 anchor、所有层的支点），开关 OFF 不贡献 |
+| `bActive = false` | 本层贡献 identity（`L=0`、`Q=I`），对 `D` 的贡献为 0（无需特殊分支，不会改变 `D`）；即使开关 ON 也相当于不变；其它层看到的 `D` 不受它影响 |
 | 空 Pose | 输出 `FTransform::Identity` |
 | 第 0 个元素不是基座 | 它就成了最外层父变换，武器位置会漂（不做校验，靠“基座放首位”约定） |
 
-> 锚点是**父空间**点；Animator 自己的位移 `L_i` 是它输入空间里的平移量。**顺序有意义**（靠前的 Animator 旋转会带动靠后的位移，二阶量级），不可随意重排；且支点解析依赖外层链、全局 `D` 按评估顺序累积 ⇒ **评估顺序必须外→内**。
+> 锚点是**父空间**点；Animator 自己的位移 `L_i` 是它输入空间里的平移量。**顺序有意义**（靠前的 Animator 旋转会带动靠后的位移，二阶量级），不可随意重排；且支点解析依赖外层链 ⇒ **评估顺序必须外→内**。anchor 读取不再依赖 ON 层在数组中的位置（`D` 是所有 ON 层的总和），但**最终 Transform 仍然依赖顺序**（链式合成不可交换），交换数组顺序结果会变。
 > 求逆前 `Outer` 必须是刚体（Scale = 1），Animator 输出已强制。
 
 ### 3.3.1 FWeaponAnimatorParamsBase 与加载链路
@@ -346,14 +373,16 @@ struct FWeaponAnimatorParamsBase
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly)
     TSubclassOf<UWeaponAnimatorBase> AssociatedAnimatorClass;
 
-    /** 命名锚点：读取 A₀(AnchorName) + D 解析本层支点；None = 不做支点矫正（不影响全局 D 更新） */
+    /** 命名锚点：读取 A₀(AnchorName) + D_i（D_i = 统一全局 D 减去本层自身贡献）解析本层支点；None = 不做支点矫正（不影响全局 D 更新） */
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     FName AnchorName;
 
     /**
      * Anchor 位移开关（bAnchorDisplacement，基类 getter GetAnchorDisplacement()）
-     * 唯一作用：在读取本层支点后，本层位移是否更新传给后续层的全局 D（OFF 不变；ON 时 D += O_i.RotateVector(L_i)，平移所有 anchor）。
-     * 不影响本层读取的 A₀ + D 与支点解析；更新不以 anchor 查找成功为前提；默认 false = 全 OFF 行为。Init 时读入 animator。
+     * 唯一作用：本层位移是否进入每一层都读取的全局 D（OFF 不贡献；ON 时 D 含 R_i·L_i，平移所有 anchor）。
+     * 自排除：本层永远不读自己的贡献，所以本层开关不改变本层读取的 A₀ + D_i 与支点解析；
+     * 计入 D 不以 anchor 查找成功为前提；默认 false = 全 OFF 行为。Init 时读入 animator。
+     * （以上语义已在 `EvaluatePose` 落地，待编译 / 手算验证。）
      */
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     bool bAnchorDisplacement = false;
@@ -364,7 +393,7 @@ struct FWeaponAnimatorParamsBase
 };
 ```
 
-> 代码现状即上述形状：`bAnchorDisplacement`（默认 `false`）已落地，旧的 `EWeaponAnchorMode { ParentFixed, FollowWeapon } / AnchorMode` 枚举、字段与分支已删除（`081dc62` / `08c4516` 仅作历史说明）。旧资产残留的 `AnchorMode` 属性没有对应字段，加载时丢弃、重存资产即可清理；旧 FollowWeapon 值不再存在，需要位移传递的层重新勾选 `bAnchorDisplacement`。
+> 代码现状即上述形状：`bAnchorDisplacement`（默认 `false`）已落地，旧的 `EWeaponAnchorMode { ParentFixed, FollowWeapon } / AnchorMode` 枚举、字段与分支已删除（`081dc62` / `08c4516` 仅作历史说明）。旧资产残留的 `AnchorMode` 属性没有对应字段，加载时丢弃、重存资产即可清理；旧 FollowWeapon 值不再存在，需要位移进入全局 `D` 的层重新勾选 `bAnchorDisplacement`。**字段形状与上面注释里的语义（统一 `D` + 自排除）均已落地，待编译 / 手算验证。**
 > **`UENUM` 不能带模块 API 宏**（UHT 会报 `Found 'EFoo' when expecting '{'` / `Invalid BlueprintType enum base`）；将来若引入枚举，导出由 UHT 生成的 `Z_Construct_UEnum_*` / `StaticEnum<T>()` 自带，跨模块引用不受影响；本开关用 `bool`，不涉及该限制。
 
 派生 params 只放策划参数，并在 `.cpp` 的构造函数里写死对应类：
@@ -390,7 +419,7 @@ FWeaponSwayParams::FWeaponSwayParams()
 }
 ```
 
-> **已踩过的坑**：一旦 params struct 有了基类和/或构造函数，它**不再是 aggregate**。① 加基类后 `FWeaponBobStruct{0.75f, 1.f, ...}` 的第一个元素会被当成基类子对象，直接编译失败；② 加构造函数后 brace-init 彻底不可用。旧代码里这种初始化要改成“默认构造 + 逐字段赋值”（参考 `CPP_WeaponAnimComponent_OLD.cpp` 中的 `MakeBobParams` 辅助函数）。后续迁移 Sway / Kick / Gradual params 时同理。
+> **已踩过的坑**：一旦 params struct 有了基类和/或构造函数，它**不再是 aggregate**。① 加基类后 `FWeaponBobStruct{0.75f, 1.f, ...}` 的第一个元素会被当成基类子对象，直接编译失败；② 加构造函数后 brace-init 彻底不可用。这种初始化要改成“默认构造 + 逐字段赋值”。后续新增 Sway / Kick / Gradual params 时同理。
 
 #### 加载链路
 
@@ -470,8 +499,8 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| AnchorName | `FName` | 引用的预设锚点名（资产侧 `UWeaponAnimDefinition::Anchors`）；`Init` 时从 params 读入。**Animator 自己不用**，由组件读取以找到本帧局部当前 anchor 位置 `A₀(AnchorName) + D` 并解析该层支点 |
-| bAnchorDisplacement | `bool`（getter `GetAnchorDisplacement()`） | `Init` 时从 `FWeaponAnimatorParamsBase` 读入（默认 `false`）。**Animator 自己不用**，由组件读取以决定本层位移是否更新传给后续层的全局 `D`（更新不以 anchor 查找成功为前提）。旧 `EWeaponAnchorMode` / `AnchorMode` 两档实现已删除 |
+| AnchorName | `FName` | 引用的预设锚点名（资产侧 `UWeaponAnimDefinition::Anchors`）；`Init` 时从 params 读入。**Animator 自己不用**，由组件读取以找到本帧局部当前 anchor 位置 `A₀(AnchorName) + D_i`（`D_i` = 统一全局 `D` 减去本层自身贡献）并解析该层支点 |
+| bAnchorDisplacement | `bool`（getter `GetAnchorDisplacement()`） | `Init` 时从 `FWeaponAnimatorParamsBase` 读入（默认 `false`）。**Animator 自己不用**，由组件读取以决定本层位移是否进入**每一层都读取**的全局 `D`（计入不以 anchor 查找成功为前提；本层开关不改变本层读取与输出）。旧 `EWeaponAnchorMode` / `AnchorMode` 两档实现已删除 |
 | bActive | `bool` | 默认 `true`。`false` = 静音：子类照常求值（状态继续积分、事件照收），基类丢掉贡献返回 identity。**Init 时从 `FWeaponAnimatorParamsBase::bActive` 读入**（在 DA / Pose 的 params 上配置） |
 | Output | `FTransform` | 输出：本帧贡献。子类写**未矫正**的位移/旋转，基类 `Evaluate` 只强制 Scale = 1 后原样返回 |
 
@@ -490,8 +519,8 @@ Output.SetScale3D(FVector::OneVector);
 return Output;
 ```
 
-- **支点矫正不在基类**：`L' = L + (P − Q·P)` 由组件在链式求值里施加（见 3.3；统一按外层链与当前全局位移 `D` 算出 `P = O⁻¹(A₀(AnchorName) + D) − L`）。因此 `Evaluate()` 的返回值**不是**最终武器变换。
-- `Output` 的位移是**入空间**的平移。统一公式：`T_i(p) = Q_i(p − B_i + L_i) + B_i`（`B_i = O_i⁻¹(A₀(AnchorName) + D)`；先平移、再绕父空间当前 anchor 旋转），所以 `L_i` 会被本层及外层旋转带动；开关 ON 时另将 `O_i.RotateVector(L_i)` 累加进传给后续层的全局 `D`（平移所有 anchor）。
+- **支点矫正不在基类**：`L' = L + (P − Q·P)` 由组件在链式求值里施加（见 3.3；统一按外层链与本层读取值 `D_i` 算出 `P = O⁻¹(A₀(AnchorName) + D_i) − L`，`D_i` = 统一全局 `D` 减去本层自身贡献）。因此 `Evaluate()` 的返回值**不是**最终武器变换。
+- `Output` 的位移是**入空间**的平移。统一公式：`T_i(p) = Q_i(p − B_i + L_i) + B_i`（`B_i = O_i⁻¹(A₀(AnchorName) + D_i)`；先平移、再绕父空间当前 anchor 旋转），所以 `L_i` 会被本层及外层旋转带动；开关 ON 时本层位移在 pass 1 里以 `R_i·L_i`（等价 `O_i.RotateVector(L_i)`）计入**每一层都读取**的全局 `D`（平移所有 anchor）。
 - 旋转总是绕锚点发生：纯旋转即可让武器上任意点绕锚点公转，不需要额外写法。
 - 每个效果可引用不同锚点 ⇒ 「后坐绕肩 / Sway 绕握把 / ADS 绕瞄具」可并存。
 - 子类 override 写完 `Output` 后**仍然必须**在末尾 `Super::Evaluate(Spec)`（基类在那里强制 Scale = 1）；漏调会把缩放带进链式乘法。
@@ -517,7 +546,7 @@ return Output;
 - 放在 `Animators` **数组首位**即成为基座（链式合成中首位 = 最外层父变换）；没有额外的根标记字段。
 - 位姿参数来自它自己的 params struct（`FWeaponFixedDeltaParams`，与 `UWeaponAnimator_FixedDelta` 1:1）。
 - 校验只有一条：组件 `BeginPlay` 检查 Pose 的 `Animators` 非空。
-- 静态场景无状态：`Output = Delta` 后交给基类强制 Scale = 1；按统一规则，它的位移会挪动武器：开关 OFF（默认）时支点仍钉在当前父空间 anchor 上，开关 ON 时其位移会累加进传给后续层的全局 `D`（平移所有 anchor）。
+- 静态场景无状态：`Output = Delta` 后交给基类强制 Scale = 1；按统一规则，它的位移会挪动武器：开关 OFF（默认）时支点仍钉在当前父空间 anchor 上，开关 ON 时其位移会计入**每一层都读取**的全局 `D`（平移所有 anchor，含排在它前面的层的支点）。
 
 #### 类型
 
@@ -588,9 +617,9 @@ const float SafeDeltaTime = FMath::Max(DeltaTime, KINDA_SMALL_NUMBER);
 EvalSpec.ControlRotationDelta = EvalSpec.ControlRotationDelta * (1.f / SafeDeltaTime);
 ```
 
-没有参考帧率常量（旧实现是乘 `60 * DeltaTime`，方向还是反的 —— 那会让结果随帧率平方变化）。**animator 里不要再除一次 `DeltaTime`**。
+没有参考帧率常量。**animator 里不要再除一次 `DeltaTime`**。
 
-代价是输入单位变了：`SwayYawMultiplier` / `SwayPitchMultiplier` 的含义从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`（旧组件就是拿 60 Hz 下的每帧度数调出来的，手感等价）；`SwayYawMax` / `SwayPitchMax` 是输出角度上限，不变。`FMath::Max(DeltaTime, KINDA_SMALL_NUMBER)` 只防除零；单帧朝向突变（传送 / 瞬转）时角速度会很大，由 Sway 自己的 `SwayYawMax` clamp 兜住。
+代价是输入单位变了：`SwayYawMultiplier` / `SwayPitchMultiplier` 的含义从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`；`SwayYawMax` / `SwayPitchMax` 是输出角度上限，不变。`FMath::Max(DeltaTime, KINDA_SMALL_NUMBER)` 只防除零；单帧朝向突变（传送 / 瞬转）时角速度会很大，由 Sway 自己的 `SwayYawMax` clamp 兜住。
 
 #### `InputVector` 的坐标系
 
@@ -601,7 +630,7 @@ EvalSpec.InputVector = FRotator(0.f, AimRotation.Yaw, 0.f)
     .UnrotateVector(MovementComponent->GetLastInputVector());
 ```
 
-直接把世界空间向量喂给 animator 的话，只有角色面朝世界 +X 时才正确，面朝 +Y 时武器会往侧面甩 —— 这是从旧组件迁移时引入的回归（旧组件的 `SetInputVector` 由外部 BP 喂本地空间向量）。`InputVector.Z` 对 CMC 恒为 0，所以 `MovementOffsetMax.Z` 是死参数。
+直接把世界空间向量喂给 animator 的话，只有角色面朝世界 +X 时才正确，面朝 +Y 时武器会往侧面甩 —— 早期版本由外部 BP 喂本地空间向量，迁移时没有一并改掉。`InputVector.Z` 对 CMC 恒为 0，所以 `MovementOffsetMax.Z` 是死参数。
 
 好消息：`GetLastInputVector()` 返回的是持久化的 `LastControlInputVector`（`Pawn.cpp` 的 `Internal_ConsumeMovementInputVector` 只清 `ControlInputVector`），不会被消费清零，所以**不存在 tick 顺序导致读到 0 的问题**。
 
@@ -610,10 +639,10 @@ EvalSpec.InputVector = FRotator(0.f, AimRotation.Yaw, 0.f)
 | 层级 | 负责 |
 | --- | --- |
 | Animator | 自身 params 里的位移/旋转 → `Output`（**原始 `(Q, L)`，不含支点补偿**） |
-| Pose（组件 `EvaluatePose`） | **每帧局部单一全局位移 `D` + 统一支点解析 + 链式相乘**：每层先用更新前的 `D`，若 `TryGetAnchor` 成功则按 `P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i` 解析支点 → `T_i` → `Outer = T_i * Outer`（靠前 = 更外层）；随后若本层位移开关 ON（不以 anchor 查找成功为前提）则 `D += Outer.TransformVector(L_i)` 供后续层读取 |
+| Pose（组件 `EvaluatePose`） | **每帧局部单一全局位移 `D` + 统一支点解析 + 链式相乘（两遍 pass 复用缓存的原始变换，已实现）**：pass 1 按数组顺序对每个 animator 恰好 `Evaluate` 一次、缓存 `(Q_i, L_i)`，累积原始旋转前缀 `R_i` 与 `D = Σ_{i，开关 ON} R_i·L_i`（总和，不查 anchor）；pass 2 复用缓存，按 `D_i = D −（开关_i ? R_i·L_i : 0）`（自排除）解析支点 `P_i = O_i⁻¹(A₀(AnchorName) + D_i) − L_i`（`TryGetAnchor` 成功）→ `T_i` → `Outer = T_i * Outer`（靠前 = 更外层）。待编译 / 手算验证 |
 
 - 坐标系：锚点初始值 `A₀` 与全局位移 `D`（以及 `A_cur(name) = A₀(name) + D`）都在**父空间**；animator 自己的位移量是它输入空间里的平移量（非世界空间）。
-- 链式模型 ⇒ **顺序有意义**（靠前者的旋转会带动靠后者的位移，二阶量级），根必须首位；且支点解析依赖外层链、全局 `D` 按评估顺序累积，**评估顺序必须外→内**；本层开关不参与本层读取、不回溯影响前序层。
+- 链式模型 ⇒ **顺序有意义**（靠前者的旋转会带动靠后者的位移，二阶量级），根必须首位；且支点解析依赖外层链，**评估顺序必须外→内**；**最终 Transform 始终依赖顺序**（链式合成不可交换）。anchor 读取不再依赖 ON 层在数组中的位置（`D` 是所有 ON 层的总和）；本层开关不参与本层读取（自排除），但其它层（**含排在它后面的层**）的开关会移动本层支点（回溯，只改位移通道，旋转不变）。
 - 引擎语义核对：`FTransform` 的 `C = A * B` 是「先应用 A 再应用 B」（`TransformNonVectorized.h`），所以 `T_i * Outer` 里本层是子、累加值是父 —— `[Root, Sway, Bob]` 中 Root 确实是最外层；评估第 i 个之前手里的 `Outer` 也正好是 `O_i`。文档与代码一致。
 - 新增**效果**只需写 Animator；新增**合成方式**才需要动组件。支点数学全局只有组件一处实现。
 
@@ -624,16 +653,15 @@ EvalSpec.InputVector = FRotator(0.f, AimRotation.Yaw, 0.f)
 ### 4.1 Blend
 
 - Blend 两个量：**过渡源快照** / Target 两个 Pose 的**最终输出 Transform**（plain blend）与**全局 anchor 位移 `D`**（同 alpha 线性插值）；不分别 Blend Root / 锚点表 / Animator 内部状态（`D` 是单一全局向量，不是 per-anchor map）。
-- **Pose 求值产出两个量**：`FTransform Output` 与 `FVector AnchorDisplacement`（求值结束时的最终全局 `D`），组件每帧缓存进 `PoseOutputs` 与平行的 `PoseAnchorDisplacements`（与 `Poses` 同序；每 Pose 一个 `FVector`）。**`UWeaponAnimatorBase::Evaluate` 无需新增第二个返回值**：每层 anchor 位移贡献就是开关 ON 时的 `O_i.RotateVector(L_i)`（`L_i` 已在 `Output.Location`），父空间映射需要外层链、由组件计算；若将来某效果需要独立于武器位移的 anchor 位移，再扩展本地返回向量（当前不做）。
+- **Pose 求值产出两个量**：`FTransform Output` 与 `FVector AnchorDisplacement`（求值结束时的最终全局 `D`，**所有 ON 层的总和**），组件每帧缓存进 `PoseOutputs` 与平行的 `PoseAnchorDisplacements`（与 `Poses` 同序；每 Pose 一个 `FVector`）。**`UWeaponAnimatorBase::Evaluate` 无需新增第二个返回值**：每层 anchor 位移贡献就是开关 ON 时的 `R_i·L_i`（`L_i` 已在 `Output.Location`，`R_i` 是原始旋转前缀），父空间映射由组件在 pass 1 里计算；若将来某效果需要独立于武器位移的 anchor 位移，再扩展本地返回向量（当前不做）。
 - **Transform：plain blend（不变）**——位置 `FMath::Lerp`、旋转 `FQuat::Slerp`（组件 `BlendTransforms` 显式实现，不用 `FTransform::BlendWith`——它是 `FastLerp` 且会插值 Scale）。`FQuat::Slerp` 走最短路径（`SlerpFullPath` 才是全路径）；α ≤ ε / α ≥ 1−ε 的短路保留（直接返回 From / To）。
 - **anchor 位移：同 alpha 线性插值**——`D_α = FMath::Lerp(TransitionFromAnchorDisplacement, PoseAnchorDisplacements[TargetPoseIndex], PoseTransitionAlpha)`。
 - **ε 短路与瞬切与 Transform 一致**：α ≤ ε 返回源快照 `D`（`TransitionFromAnchorDisplacement`）；α ≥ 1−ε 返回目标 Pose 的 `D`（`PoseAnchorDisplacements[TargetPoseIndex]`）；NaN / `!(TransitionTime > eps)` 的瞬切直接取目标 Pose 的 `D`（同时 Transform 直取目标）。端点精确：α=0 精确等于源快照 `D`，α=1 精确等于目标 Pose 的 `D`。
 - **过渡期间 Transform 上残留的微量锚点漂移可接受**：两端各层开关均 OFF（默认、等价现行行为）时各自把武器上的准星点钉在父空间锚点 `A₀` 上，但直接插值两端 Transform 不完全保持这个不变式——实测 WAD_Test Aim pose（roll 0→5° 过渡）在 Alpha = 0.5 时准星漂移约 **0.011 cm**（yaw 过渡约 0.03 cm），肉眼不可见，**接受**。`D` 本身按 alpha 线性插值，**无漂移、端点精确**。
-- **各层开关不同 / 前序层 ON 会改变后续层读取的 anchor**：Pose 的输出变换上不一定存在唯一被钉住的点，过渡期间不保证任何钉点。
+- **各层开关不同 / 任意位置的 ON 层会改变所有层读取的 anchor（`A₀ + D_i`）**：Pose 的输出变换上不一定存在唯一被钉住的点，过渡期间不保证任何钉点。
 - **过渡源是冻结快照（双冻结）**：`SetTargetPose` 把当前 `OutputTransform` 存进 `TransitionFromTransform`、把当前 `OutputAnchorDisplacement` 存进 `TransitionFromAnchorDisplacement`，并把 alpha 归零；之后分别 `BlendTransforms(TransitionFromTransform, PoseOutputs[TargetPose], Alpha)` 与 `FMath::Lerp(TransitionFromAnchorDisplacement, PoseAnchorDisplacements[TargetPose], Alpha)`。因为源不是 `ActivePose` 的实时输出，**过渡中途再次切换不会回跳**（Transform 与 anchor 位移都从屏幕上当前的画面继续）。代价是过渡期间源 Pose 的动画不再贡献（内部状态仍然常驻热着）。
 - **过渡完成**：`ActivePose = TargetPose`（alpha = 1）后，`OutputAnchorDisplacement = PoseAnchorDisplacements[ActivePoseIndex]`。
 - alpha 线性推进，**没有 Blend 曲线**；时长是 `SetTargetPose` 的参数，写成 `!(x > eps)` 判断，NaN 时长按瞬切处理（否则 NaN alpha 会污染整局）。
-- 旧组件中“姿态切换级”的线性插值（Base 位置/旋转 Lerp 等）由最终 Blend 取代，可删除。
 - 持续型 Animator 内部的平滑（Sway 的 RInterpTo、Bob 的 Lerp 等）保留在 Animator 内部。
 - **没有副作用通道**：镜头震动、力反馈、相机 roll、瞄具对齐全部不实现，组件层和 Animator 层相关的接口都删掉了。组件对外**驱动**的契约就是「输出一个 Transform」；`OutputAnchorDisplacement` 是与 `OutputTransform` 同帧的派生只读读数（不驱动任何东西）；锚点双球绘制（原位黄球 + 位移后青球）只用于 debug（见 §3.1），不是公开 API，也不是契约通道。需要第二条通道时再按设计方案加。
 
@@ -695,7 +723,7 @@ void UWeaponAnimComponent::Fire(FVector2D RecoilDirection)
 
 ### 4.4 输入获取
 
-- **Aim 朝向**：来自 `APawn::GetBaseAimRotation()`（有 Controller 时等于 `Controller->GetControlRotation()`，否则是 Actor 朝向）。旧实现 `Cast<APlayerController>` 失败就完全没有 Sway，现在 AI / 模拟端也能拿到值。组件计算每帧差值并**除以 `DeltaTime` 换成角速度**。
+- **Aim 朝向**：来自 `APawn::GetBaseAimRotation()`（有 Controller 时等于 `Controller->GetControlRotation()`，否则是 Actor 朝向）。组件不再依赖 `Cast<APlayerController>` 成功，AI / 模拟端也能拿到值。组件计算每帧差值并**除以 `DeltaTime` 换成角速度**。
 - **`InputVector`**：来自 CharacterMovementComponent 的 `GetLastInputVector()`，**世界空间**，组件用 aim yaw 转成 aim 空间（见 3.6）。
 - 没有 `Velocity` 输入：已移除，需要的 Animator 从 `InputVector` 自己派生。
 - CMC **没有**在组件内缓存，每帧 `Cast<ACharacter>` + `GetCharacterMovement()`；null 检查齐全，非 Character / 无 Controller 时对应字段清零（不会残留上一帧的值）。
@@ -751,7 +779,7 @@ NoisePhase += Spec.DeltaTime * Profile.BobNoiseFrequencyMultiplier;
 | 4 | `Pitch` | 俯仰（度） |
 | 5 | `Yaw` | 偏航（度） |
 
-> 顺序 **X Y Z Roll Pitch Yaw** 与 UE `FRotator` 的 (Pitch, Yaw, Roll) **不同**。代码里旋转系数一律用 `FRotator` 承载（`.Roll` / `.Pitch` / `.Yaw`），顺手干掉“旋转装在 `FVector` 里、X 其实是 Pitch”的历史坑 —— 新的 `FWeaponFireKickStruct` 每个自由度一个采样器（`Roll` / `Pitch` / `Yaw`），旋转不再打包（旧 `FWeaponRecoilStruct` 仍是 `FVector`，仅旧组件使用）。
+> 顺序 **X Y Z Roll Pitch Yaw** 与 UE `FRotator` 的 (Pitch, Yaw, Roll) **不同**。代码里旋转系数一律用 `FRotator` 承载（`.Roll` / `.Pitch` / `.Yaw`），顺手干掉“旋转装在 `FVector` 里、X 其实是 Pitch”的历史坑 —— 新的 `FWeaponFireKickStruct` 每个自由度一个采样器（`Roll` / `Pitch` / `Yaw`），旋转不再打包。
 
 ### 4.6.3 基类 API（读表函数放基类）
 
@@ -792,11 +820,9 @@ protected:
 - **时间域两种**：`bIsNormalized == true` → `Time` 是归一化进度，会被 clamp 到 [0,1]；`bIsNormalized == false` → `Time` 是真实秒数，直接用（曲线按秒创作时用这个）。Kick 用归一化进度（`CurrentKickTime / KickAnimTime`，同一条曲线能跨不同 `KickAnimTime` 复用）。
 - **系数不强制范围**：允许 >1（超调）、<0（反向）。
 - **缺行 → 保留原始值**（相当于系数 1.0）+ 按「曲线表 + 自由度」各 Warning 一次；行名拼错与缺行同处理。
-- **没有曲线表 → 原样返回原始值**（中性形状）；Kick 据此跳过 kick（与旧版“无曲线不踢”一致）。
-- **与旧实现等价**：旧 Recoil 是 `Lerp(0, Target, alpha)` = `Target * alpha`（一条曲线驱动 6 轴），把旧曲线复制进 6 行 → 逐轴等价，迁移零手感变化。
+- **没有曲线表 → 原样返回原始值**（中性形状）；Kick 据此跳过 kick。
 - **Kick 传的是差值**：`Raw = 目标 − 开火瞬间该层的当前值`（`OnFire` 把通道当前值存成 `KickStartOffset / KickStartRotation`），输出 = `起点 + (目标 − 起点) × 系数` = `Lerp(起点, 目标, 系数)`。`SampleCurveTransform` 不用改：差值当原始值传进去，结果加回起点即可。效果：上一发没恢复完的残留不会被覆盖，起点连续；峰值是**绝对目标值**（残留大于目标时这一发会反向）；曲线回到 0 时结束值 = 起点，残留保留并由恢复阶段继续拉回 0；播放期间残留冻结。
 - **渐进偏移不接曲线**：它的时间基是“随连发累积”，不是单次归一化进度；拆分后由独立的 `UWeaponFireAnimator_Gradual` 负责。
-- **旋转的旧打包**：旧 profile 的 `RecoilRotationOffset` 是 `FVector`（`X → Pitch`、`Y → Yaw`、`Z → Roll`）；新的 `FWeaponFireKickStruct` 每个自由度一个 `FWeaponKickAxisSampler`（`Roll` / `Pitch` / `Yaw` 各一个），不再有旋转打包。
 
 ### 4.6.5 GC 与内存
 
@@ -825,7 +851,7 @@ protected:
 
 ### 4.7.2 引擎侧事实（已核对源码）
 
-核对的是 `/e/GitRepos/RGameEngine`（`Engine/Build/Build.version` 报 **5.9.0**）；项目引擎是 5.8 fork、工作区里没有源码，落地前需在项目引擎里再确认一次可用性与签名。
+核对的是一份本地 UE 源码副本（`Engine/Build/Build.version` 报 **5.9.0**）；落地前需在目标引擎里再确认一次可用性与签名。
 
 **一阶**
 
@@ -975,22 +1001,22 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 
 合成公式（对应 `Docs/Design` 的边界情况表）：
 
-> 以下 1–8 条是默认（所有开关 OFF，等价现行行为）的回归项；9–14 条针对新目标模型（单一全局 anchor 位移向量 `D` + 逐层位移开关）。
+> 以下 1–8 条是默认（所有开关 OFF，等价现行行为）的回归项；9–14 条针对**已实现的模型**（统一全局 anchor 位移向量 `D` = 所有 ON 层的总和、两遍 pass 复用缓存的原始变换、每层读取 `D_i = D − 自身贡献`；**已实现，待编译 / 手算验证**）。
 
 1. 单 Animator 纯旋转 + 锚点 `A0 != 0`、`L = 0`（默认全 OFF）→ 输出位移 = `P − Q·P`（外层链为单位变换时 `P = A0`），旋转后锚点保持不动。验算：`A0 = (100,0,0)`、Q = yaw 90° ⇒ `L' = (100,−100,0)`。
 2. 单 Animator `L != 0` + `A0 != 0`（默认全 OFF）→ `T(p) = Q(p − A0 + L) + A0`，即**先平移 `L` 再绕 `A0` 旋转**（锚点在父空间不动）。验算：`A0 = (100,0,0)`、`L = (10,0,0)`、Q = yaw 90° ⇒ 输出位移 `L' = A0 + Q(L − A0) = (100,−90,0)`，而旧公式 `L + A0 − Q·A0` 会给 `(110,−100,0)`。
-3. 两个 Animator 交换数组顺序 → 结果**会变**（链式顺序语义）；`[Root, Effect]` 中根必须最外层。验算：Root = yaw 90、Effect = `(100,0,0)` ⇒ `[Root, Effect]` 给 `(0,100,0)`，交换后给 `(100,0,0)`。
-4. 锚点未配 / 未命中 → 不做支点矫正（`Pivot = 0`），退化为绕自身原点旋转；但不阻断全局 `D` 的更新（即使开关 ON 仍累加 `D`，供后续使用其它 anchor 的层读取）。
+3. 两个 Animator 交换数组顺序 → 结果**会变**（链式顺序语义，合成不可交换）；`[Root, Effect]` 中根必须最外层。验算：Root = yaw 90、Effect = `(100,0,0)` ⇒ `[Root, Effect]` 给 `(0,100,0)`，交换后给 `(100,0,0)`。（anchor 读取本身不再依赖 ON 层在数组中的位置，但最终 Transform 始终依赖顺序。）
+4. 锚点未配 / 未命中 → 不做支点矫正（`Pivot = 0`），退化为绕自身原点旋转；但不阻断全局 `D` 的更新（即使开关 ON 仍计入 `D`，供所有使用其它 anchor 的层读取）。
 5. 根旋转时效果层位移跟着转；根自身的位移也在入空间生效（先平移再绕锚点旋转）。验算：Root = yaw 90 + `(0,0,50)`、Effect = `(100,0,0)`（全 OFF）⇒ `(0,100,50)`。
-6. **支点不随外层位移漂移**（核心回归项，默认全 OFF）：`[FixedDelta(L = (0,−11.8,1)), Kick(roll 5°)]`、锚点 `A0 = (42,0,0)` ⇒ `P_kick = A0 − L = (42,11.8,−1)`，武器局部点 `(42,11.8,−1)` 在 roll 前后都应落在父空间 `(42,0,0)`；改造前它会被 roll 带到约 `(42, 0.04, 1.03)`。（若 FixedDelta 开关 ON，则全局 `D = O·L = (0,−11.8,1)`，Kick 读到 `A0 + D = (42,−11.8,1)`，其旋转中心改为移动后的 anchor，不再是 `(42,0,0)`。）
+6. **支点不随外层位移漂移**（核心回归项，默认全 OFF）：`[FixedDelta(L = (0,−11.8,1)), Kick(roll 5°)]`、锚点 `A0 = (42,0,0)` ⇒ `P_kick = A0 − L = (42,11.8,−1)`，武器局部点 `(42,11.8,−1)` 在 roll 前后都应落在父空间 `(42,0,0)`；改造前它会被 roll 带到约 `(42, 0.04, 1.03)`。（若 FixedDelta 开关 ON，则全局 `D = R_0·L_0 = (0,−11.8,1)`（首位 `R_0 = I`）；Kick 自身不贡献，`D_kick = D`，读到 `A0 + D_kick = (42,−11.8,1)`，其旋转中心改为移动后的 anchor，不再是 `(42,0,0)`；而 FixedDelta 自己读 `D_0 = D − R_0·L_0 = 0`，支点不变。）
 7. **外层旋转也必须参与支点解析**：`[Outer(yaw 10° + L), Inner(roll)]` ⇒ `P_inner = R_o⁻¹(A0 − t_o) − L_inner`；只减位移（`A0 − t_o`）会残留 `(I − Q_o)·L` 的误差。
 8. **本层位移项 `- L_i` 必须保留**：`[Outer(t), Inner(roll + L_inner)]` ⇒ `P_inner = O⁻¹(A0) − L_inner`；漏掉它锚点会被本层自己的位移拖走（实测 300/300 随机配置违规）。
 9. **位移一定推离锚点（默认全 OFF）**：单层 `A0 = (0,0,50)`、`L = (0,0,−3)`、Q = pitch 6° ⇒ 武器上的准星点落在 `A0 + Q·L`（偏离 ~3 cm）；机制**只补偿旋转、不补偿位移**。
-10. **本层开关不影响本层读取**：单层 `A0 = (100,0,0)`、`L = (10,0,0)`、Q = yaw 90° ⇒ 开关 OFF/ON 本层输出相同，均 `L' = (100,−90,0)`；开关 ON 只把全局 `D` 更新为 `O·L = (10,0,0)`，使所有 anchor 的当前实际位置变为 `A0 + D = (110,0,0)` 供后续层读取（没有后续层时不改变本 Pose 输出）。
-11. **前序层 ON 改变后续层读取的 anchor（不同 anchor 名共享同一个 `D`）**：Outer 引用 anchor `A`（`A0_A = (100,0,0)`），纯位移 `L_o = (10,0,0)`、开关 ON ⇒ `D = (10,0,0)`；Inner 引用***另一个*** anchor `B`（`A0_B = (200,0,0)`），为纯旋转（`L_i = 0`）时读到 `A_cur(B) = A0_B + D = (210,0,0)`，`P_inner = O_i⁻¹(210,0,0) = (210,0,0) − (10,0,0) = (200,0,0)`，其父空间旋转中心为 `O_i(P_inner) = (210,0,0)`（所有 anchor 都被同一 `D` 平移）；而 Outer 开关 OFF 时 `D = 0`，Inner 读 `A0_B = (200,0,0)`，`P_inner = (190,0,0)`、父空间旋转中心为 `(200,0,0)`。确认 `GetAnchorPosition` 仍返回表值 `A0`（`D` 不写回）。
-12. **共享 `D`、不回溯**：`[Outer(ON, anchor A), Inner(OFF, anchor B)]` ⇒ Inner 仍读取 `A0_B + D`（自身开关不参与读取，且 `D` 对所有 anchor 生效），但不再为后续层更新 `D`；`[Outer(OFF), Inner(ON)]` ⇒ Inner 读取 `A0_B`（`D=0`），然后为更靠后的层更新 `D`；开关不回溯改变前序层输出。
-13. **纯位移层（`Q = I`）**：本层变换恒为 `p + L`（支点不影响几何）；但其开关 ON 仍为后续层累加全局 `D += O·L`（如第 11 条，影响所有 anchor），OFF 则不影响后续层。
-14. **`bActive = false`**：本层贡献 identity（`L=0`、`Q=I`），对 `D` 的累加量为 0（无需特殊分支；即使开关 ON 也不改变 `D`）；后续层看到此前已累积的 `D`。
+10. **本层开关不影响本层读取 / 本层输出（自排除）**：单层 `A0 = (100,0,0)`、`L = (10,0,0)`、Q = yaw 90° ⇒ 开关 OFF/ON 本层输出相同，均 `L' = (100,−90,0)`；开关 ON 时全局 `D = R_0·L_0 = (10,0,0)`（首位 `R_0 = I`），但本层读取 `D_0 = D − R_0·L_0 = 0`，仍读 `A0`；所有 anchor 的当前实际位置 `A0 + D = (110,0,0)` 供**其它层**读取（没有其它层时不改变本 Pose 输出）。
+11. **ON 层的位移进入所有层都读取的统一 `D`（不同 anchor 名共享同一个 `D`）**：Outer 引用 anchor `A`（`A0_A = (100,0,0)`），纯位移 `L_o = (10,0,0)`、开关 ON ⇒ `D = R_o·L_o = (10,0,0)`（`R_o = I`）；Inner 引用***另一个*** anchor `B`（`A0_B = (200,0,0)`），为纯旋转（`L_i = 0`）时 `D_inner = D − 0 = D`，读到 `A_cur(B) = A0_B + D_inner = (210,0,0)`，`P_inner = O_i⁻¹(210,0,0) = (210,0,0) − (10,0,0) = (200,0,0)`，其父空间旋转中心为 `O_i(P_inner) = (210,0,0)`（所有 anchor 都被同一 `D` 平移）；而 Outer 开关 OFF 时 `D = 0`，Inner 读 `A0_B = (200,0,0)`，`P_inner = (190,0,0)`、父空间旋转中心为 `(200,0,0)`。确认 `GetAnchorPosition` 仍返回表值 `A0`（`D` 不写回）。
+12. **任意位置的 ON 层都会影响所有层的支点（回溯），但只改位移通道**：`[Outer(纯旋转, anchor A, OFF), Inner(ON, 纯位移 L_i, anchor B)]` ⇒ `D = R_i·L_i`（`R_i` = Outer 的原始旋转）；Outer 自身不贡献，读 `D_outer = D`，支点按 `A0_A + D` 解析 ⇒ Outer 的输出位移变化 ≈ `(I − Q_o)·D`，量级 ≈ θ(rad)·|D|，**Outer 的旋转不变**；纯位移层（`Q = I`）完全不受影响。数值按 `P_o = O_o⁻¹(A0_A + D) − L_o`、`L'_o = L_o + (P_o − Q_o·P_o)` 手算，实测值**待手算**。同时确认 Inner 自身读 `D_inner = D − R_i·L_i = 0`（自排除：本层开关不改变本层读取与本层输出）。
+13. **纯位移层（`Q = I`）**：本层变换恒为 `p + L`（支点不影响几何，本层也不受回溯影响）；但其开关 ON 仍把 `R_i·L_i` 计入统一全局 `D`（如第 11 条，影响所有 anchor 与所有层的支点），OFF 则不贡献。
+14. **`bActive = false`**：本层贡献 identity（`L=0`、`Q=I`），对 `D` 的贡献为 0（无需特殊分支；即使开关 ON 也不改变 `D`）；其它层看到的 `D` 不受它影响。
 
 Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见 §4.1）：
 
@@ -999,7 +1025,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 17. **中途换目标无跳变（双冻结）**：`SetTargetPose` 后 alpha 归零 ⇒ `OutputTransform` = `TransitionFromTransform` 且 `OutputAnchorDisplacement` = `TransitionFromAnchorDisplacement`；中途再换一次立即冻结当前输出，Transform 与 `D` 都连续、不回跳。
 18. **瞬切直接取目标**：传 `TransitionTime = 0` / NaN / `!(x > eps)` ⇒ 当帧直取目标 Pose 的 Transform 与 `D`，无 NaN 污染。
 19. **不同开关 Pose 间的 `D` 线性过渡**：两端 Pose 的 `D` 不同（如一端有开关 ON 的位移层）时，过渡中 `OutputAnchorDisplacement` 按同一 alpha 线性插值；在 α = 0.25 / 0.5 / 0.75 核对 `Lerp(FromD, ToD, α)`，无漂移；同时 `Anchors[name] + OutputAnchorDisplacement` 给出当前 anchor 位置。
-20. **各层开关不同 / 前序层 ON 改变后续层读取的 `A₀ + D` 的 Pose**：过渡期间输出上不一定存在唯一钉点，不做钉点保证；只需确认 `Alpha = 0 / 1` 精确等于 From / To、中途连续。
+20. **各层开关不同 / 任意位置的 ON 层改变所有层读取的 `A₀ + D_i` 的 Pose**：过渡期间输出上不一定存在唯一钉点，不做钉点保证；只需确认 `Alpha = 0 / 1` 精确等于 From / To、中途连续。
 21. **锚点双位置绘制**：debug 对每个 anchor 画两个球——原位（黄球 + 名字）= 锚点表 rest 原位（父空间 `A0`，不受位移/旋转影响），以及位移后位置（青球）= `Anchor + OutputAnchorDisplacement`（父空间 `A0 + OutputAnchorDisplacement`）；逐层旋转中心不画。`OutputAnchorDisplacement` 可查询且已用于 debug 的位移位置，但不驱动任何组件。
 22. **Bob 相位连续性**（回归项）：把 `BlendInterpolationRate` / `BobInterpolationRate` 调大让平滑失效，从静止拉到满速移动，观察每帧位移变化是否始终远小于 1 个单位。写成 `Time × Frequency` 的旧实现在 `Time` 很大时每帧会跳好几个单位。
 
@@ -1007,31 +1033,16 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 
 曲线采样（见 4.6）：
 
-7. **迁移等价性**：把旧曲线复制进新表的 6 行 → 同一 `KickAnimTime`、同一 `KickOffset` 下，kick 的逐帧位移/旋转与改造前一致。
+7. **曲线形状**：同一条曲线复制进新表的 6 行 → 每个自由度得到同一条形状；kick 的逐帧位移/旋转与该曲线的采样一致。
 8. **缺行降级**：删掉 `Yaw` 行 → 只 Warning 一次；Yaw 轴保持原始值（静态），其余 5 轴仍按曲线。
-9. **无曲线表**：不配曲线表 → Kick 跳过 kick（与改造前一致）。
-10. **Kick / Gradual 拆分**：Pose 里同时挂 Kick 与 Gradual 时，两者是**链式相乘**（旧版是同一 Transform 里相加）；小角度下与旧版近似，二阶差异（一方旋转带动另一方位移）需目测确认。
+9. **无曲线表**：不配曲线表 → Kick 跳过 kick。
+10. **Kick / Gradual 拆分**：Pose 里同时挂 Kick 与 Gradual 时，两者是**链式相乘**；二阶差异（一方旋转带动另一方位移）需目测确认。
 
 ---
 
-## 6. 旧代码迁移映射
+## 6. Animator 清单与默认值归属
 
-| 旧实现 | 新架构 | 说明 |
-| --- | --- | --- |
-| `BaseStates`（FTransform） | `UWeaponAnimator_FixedDelta`（每个 Pose 一个，放数组首位） | 姿态基准；`Location` / `Rotation` → `Delta` |
-| `RecoilStates` | KickAnimator + GradualAnimator | 事件型；旧的一个 Recoil 拆成两个 |
-| `BobStates` | BobAnimator | 持续型 |
-| `SwayStates` | SwayAnimator | 持续型 |
-| `MovementOffset` | MovementOffsetAnimator | 持续型 |
-| `Jump` | JumpAnimator | 事件型（状态机） |
-| `Tilt` | TiltAnimator 或独立 Pose | 视设计 |
-| `ADS` + `SetSight` | 瞄准 Pose | ADS 就是换 Pose |
-| `ADSCorrection` | **废除**，由锚点（pivot）替代 | 不希望某个效果影响准星位置，就把准星位置配成该效果的 anchor；各层开关 OFF（默认）时统一支点矫正让**旋转**不动当前父空间 `A₀`；位移开关 ON 会把该层位移传给后续层读取的全局 `D`（平移所有 anchor），不保证准星不动。平移类偏移仍然会有意挪动准星，瞄准 Pose 用更小的幅度 |
-| `SetBase/SetRecoil/SetBob/SetSway` | Pose 切换 / Animator 的 `SetRecoil` / `SetStaticBob` / `SetSway` | 粒度变化 |
-| `InputVector/InputRotator` | `FWeaponAnimEvalSpec`（`InputVector` / `ControlRotationDelta`） | 组件统一收集 |
-| `WeaponRoot/Sight/CameraRoot` | 移除 | 组件对外只驱动 Transform（`OutputAnchorDisplacement` 为派生只读读数） |
-
-### 6.1 已移植的 Animator（第一版）
+### 6.1 Animator 清单
 
 文件命名：`Public/Animators/Weapon<功能族>Animator_<细分>.h`（类名去掉 `U` 前缀，如 `UWeaponFireAnimator_Kick` ↔ `WeaponFireAnimator_Kick.h`）。**子类命名准则：类名 = 功能 + 下划线 + 细分**，功能族与它实现的能力接口对齐（`IWeaponFireAnimator` → `Fire`、`IWeaponJumpAnimator` → `Jump`、`IWeaponTiltAnimator` → `Tilt`）。**适用范围**：实现了能力接口、或本身有细分的 animator；不带接口的纯每帧 animator（`Bob` / `Sway` / `MovementOffset` / `FixedDelta`）保持扁平的 `WeaponAnimator_<Effect>` 不改。细分后缀是必须的 —— 裸功能族名已被 `WeaponAnimatorInterfaces.h` 里的 `UINTERFACE` 类（`UWeaponFireAnimator` / `UWeaponJumpAnimator` / `UWeaponTiltAnimator`）占用。
 
@@ -1042,22 +1053,20 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 - 姿态/开镜/站姿差异 ⇒ **不同的 Pose**（各 Pose 里放各自配置的 Animator 实例）；
 - 连续变化（走/停、输入幅度）⇒ **由输入在这个 Animator 内部连续插值**，不做硬切换。
 
-| Animator | 对应旧实现 | 驱动 | 备注 |
-| --- | --- | --- | --- |
-| `UWeaponAnimator_FixedDelta` | `BaseStates` | 静态 | 放数组首位即基座 |
-| `UWeaponFireAnimator_Kick` | `UpdateRecoil` / `StartRecoilAnim`（kick 部分） | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7。**已改**：播放改为从开火瞬间的快照混合（`起点 + (目标 − 起点) × 系数`），上一发未恢复的残留不再被覆盖，见 §4.6.4 |
-| `UWeaponFireAnimator_Gradual` | `UpdateRecoil`（渐进部分） | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
-| `UWeaponAnimator_Bob` | `UpdateBob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
-| `UWeaponAnimator_Sway` | `UpdateSway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp。**已修**：输入是角速度（度/秒），幅度不再随帧率变化 |
-| `UWeaponAnimator_MovementOffset` | `UpdateMovementOffset` | `Spec.InputVector` | 是否在开镜时淡出由 Pose 决定（换配置或去掉该 Animator），不再内建 ADS 判断。**已修**：组件把世界空间输入转成 aim 空间 |
-| `UWeaponJumpAnimator_Offset` | `UpdateJump` / `UpdateJumpState` | `IWeaponJumpAnimator`（Start/MidAir/End） | 四态状态机 + 上/下不同插值速率（内部状态，不是配置切换） |
-| `UWeaponTiltAnimator_Roll` | `UpdateTilt` / `SetTilt` | `IWeaponTiltAnimator::OnTiltChanged` | 方向由 gameplay 直接推入，Animator 内不再保留 toggle 逻辑；只输出武器变换（相机侧的事留给相机侧） |
+| Animator | 驱动 | 备注 |
+| --- | --- | --- |
+| `UWeaponAnimator_FixedDelta` | 静态 | 放数组首位即基座 |
+| `UWeaponFireAnimator_Kick` | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7。**已改**：播放改为从开火瞬间的快照混合（`起点 + (目标 − 起点) × 系数`），上一发未恢复的残留不再被覆盖，见 §4.6.4 |
+| `UWeaponFireAnimator_Gradual` | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
+| `UWeaponAnimator_Bob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
+| `UWeaponAnimator_Sway` | `Spec.ControlRotationDelta` | `RInterpTo` 平滑 + 预设 clamp。**已修**：输入是角速度（度/秒），幅度不再随帧率变化 |
+| `UWeaponAnimator_MovementOffset` | `Spec.InputVector` | 是否在开镜时淡出由 Pose 决定（换配置或去掉该 Animator），不再内建 ADS 判断。**已修**：组件把世界空间输入转成 aim 空间 |
+| `UWeaponJumpAnimator_Offset` | `IWeaponJumpAnimator`（Start/MidAir/End） | 四态状态机 + 上/下不同插值速率（内部状态，不是配置切换） |
+| `UWeaponTiltAnimator_Roll` | `IWeaponTiltAnimator::OnTiltChanged` | 方向由 gameplay 直接推入，Animator 内不再保留 toggle 逻辑；只输出武器变换（相机侧的事留给相机侧） |
 
 所有 animator 都实现了 `ResetState()`。
 
-**默认值归属**：`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` 的默认值写在**自己的成员初始化器**里（Kick 的 6 个轴采样器默认值也在 `FWeaponFireKickStruct` 的成员初始化器里，采样器自身的默认值只是中性值）；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile`，因为 Idle / Move 本来就不同；Kick / Gradual / Sway 构造函数只设 `AssociatedAnimatorClass`）。之前 `FWeaponRecoilStruct` 自身默认 `RecoilOffset = (-8,2,0)`、params 构造函数又改成 `(-1,0,0)`，两套默认真值并存 —— 已统一。
-
-> `FWeaponRecoilStruct`（旧组件专用，含 `RecoilCameraShakeClass`）已随拆分搬到 `CPP_WeaponAnimComponent_OLD.h`，字段未改，brace-init 仍可用；删旧组件时一起删。
+**默认值归属**：`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` 的默认值写在**自己的成员初始化器**里（Kick 的 6 个轴采样器默认值也在 `FWeaponFireKickStruct` 的成员初始化器里，采样器自身的默认值只是中性值）；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile`，因为 Idle / Move 本来就不同；Kick / Gradual / Sway 构造函数只设 `AssociatedAnimatorClass`）。之前有过结构体自身默认与 params 构造函数默认值并存的两套真值 —— 已统一。
 
 `FWeaponAnimEvalSpec` 刻意保持很小，只有 `Time` / `DeltaTime` / `ControlRotationDelta` / `InputVector` / `AnimComponent`：状态类信息（站姿、开镜、型号预设）归 Pose，派生量（速度比、混合权重）由需要它的 Animator 自己算。
 
@@ -1077,7 +1086,6 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | 换枪时丢 Pose 与状态 | **已修**：`LoadAnimDefinition` 按名字保留当前 Pose；需要保留对象只清状态时用 `ResetAnimatorStates()` |
 | 编辑器预览 | **未实现**：`OnConstruction` 构建 + `bTickInEditor` 待补，目前调参必须进 PIE |
 | 内容资产 | **未创建**：`Content/` 里还没有 `UWeaponAnimDefinition`，新系统尚未在编辑器 / PIE 里跑过 |
-| 旧类重命名重定向 | **未加**：`CPP_WeaponAnimComponent` → `CPP_WeaponAnimComponent_OLD` 没有 `CoreRedirects`，旧资产需手动迁移 |
 | 自动化测试 | **不做**：目前维持人工测试，验证项见 5.4 |
 
 动画器状态由 Animator 自己保存（`Output` + 内部状态），因此**每个 Pose 每帧必须只求值一次**；这个不变量由 `EvaluateAllPoses` 的单次循环保证。
@@ -1101,7 +1109,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 - [x] 实现 Pose Evaluate（仅链式相乘，靠前 = 更外层）
 - [x] 实现 Component Tick 驱动 + Blend + 输出
 - [x] `AssociatedAnimatorClass` 默认值验证（查 UHT / `TCppStructOps` 源码确认，无需编辑器实测）
-- [ ] 锚点查找缓存（可选）：只能缓存“锚点表 → 父空间初始值 A₀”的查表结果；**当帧局部全局位移 `D`、`A_cur(name) = A₀(name) + D` 与支点依赖外层链和评估顺序、每帧都变，不能缓存到 Animator**
+- [ ] 锚点查找缓存（可选）：只能缓存“锚点表 → 父空间初始值 A₀”的查表结果；**当帧局部全局位移 `D`、`A_cur(name) = A₀(name) + D` 与支点每帧都变，不能缓存到 Animator；缓存每层原始变换的临时数组是组件的每帧状态，也绝不放在 animator 上**
 
 ### 里程碑 2：迁移三个 Animator 验证接口 —— 已完成
 
@@ -1124,7 +1132,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 - [x] 6 自由度曲线采样（`UCurveTable` + 固定行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`，读表函数放 `UWeaponAnimatorBase`）—— **已实现**，见 §4.6
 - [ ] 编辑器预览（`OnConstruction` 构建 + `bTickInEditor`）
 - [ ] 创建 `UWeaponAnimDefinition` 资产并在 PIE 里跑通一次
-- [ ] 删除旧组件（含 `LazarusProtocolCharacter.h` 的过期前置声明与 include）
+- [x] 删除旧组件（插件内已删除；引用它的过期前置声明与 include 不属于本插件范围）
 
 > **「Pose 选择映射」已从计划中移除**：组件不做状态 → Pose 的映射，由 gameplay 层直接调 `SetTargetPose`。
 > **「Blend 曲线」已从计划中移除**：alpha 线性推进，时长是 `SetTargetPose` 的参数。
@@ -1143,9 +1151,19 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 - [x] 加载期校验：保留缺失锚点名 Warning（`MissingAnchors`）；**不新增**“开关 ON 但无有效 anchor” Warning（全局 `D` 下开关 ON 仍推动其它 anchor）
 - [x] debug 绘制：对每个 anchor 画**两个球**——原位（黄球 + 名字）与位移后位置（青球，`Anchor + OutputAnchorDisplacement`）；不再画逐层旋转中心
 - [ ] 编译 + 按 §5.4 第 1~22 条手算回归
-- [ ] 旧资产重存 / 迁移提示：`Content/` 当前无 `UWeaponAnimDefinition` 资产（WAD_Test 在测试工程侧）；旧资产里残留的 `AnchorMode` 序列化属性没有对应字段，加载时按 unknown property 丢弃，重存资产即可清理；旧 FollowWeapon 值不再存在，需要位移传递的层重新勾选 `bAnchorDisplacement`
+- [ ] 旧资产重存 / 迁移提示：`Content/` 当前无 `UWeaponAnimDefinition` 资产；旧资产里残留的 `AnchorMode` 序列化属性没有对应字段，加载时按 unknown property 丢弃，重存资产即可清理；旧 FollowWeapon 值不再存在，需要位移传递的层重新勾选 `bAnchorDisplacement`
 
 > 旧 pinned blend 留档（`BlendPivotAnchor` / `BlendPivotMode` / `GetPoseBlendPivot` 等规则）建立在旧两档前提上，**已作废、不再计划启用（不再按新模型重推）**；见 §4.1。
+
+### 里程碑 6：统一 anchor 位移（两遍 pass）—— 已实现（待编译 / 手算验证）
+
+> **相对里程碑 5 的变化**（里程碑 5 的前缀传递作为历史保留）：`D` 不再按数组顺序前缀累加、只交给后续层，而是**两遍 pass 复用缓存的原始变换**算出的**所有 ON 层的总和** `D = Σ_{i，开关 ON} R_i·L_i`（`R_i` = 原始旋转前缀），每层读取 `D_i = D −（开关_i ? R_i·L_i : 0）`（自排除）；开关语义从「本层位移交给后续层」变成「本层位移进入每一层都读取的全局 `D`」，因此 ON 层也会移动排在它**前面**的层的支点（回溯，只改位移通道、旋转不变）；支点输入不再依赖 ON 层在数组中的位置，但**最终 Transform 仍然依赖顺序**。`D` 的数值与含义、`OutputAnchorDisplacement` / `PoseAnchorDisplacements` / 线性 `D` Blend / debug 双球全部不变；全开关 OFF 时逐位等价第一版。
+
+- [x] `EvaluatePose` 拆成两遍：pass 1 按数组顺序对每个 animator **恰好调用一次** `Evaluate`、把刚性 `(Q_i, L_i)` 缓存进**本 Pose 本帧的临时数组**（组件的每帧状态，绝不放在 animator 上），只累积原始旋转前缀 `R_i` 与 `D = Σ_{i，开关 ON} R_i·L_i`（这一遍不查 anchor，累加不以查找成功为前提）
+- [x] pass 2 复用缓存（**绝不二次 `Evaluate`**）：`D_i = D −（开关_i ? R_i·L_i : 0）`；`TryGetAnchor` 成功时 `P_i = Outer.InverseTransformPosition(A₀(AnchorName_i) + D_i) − L_i`，未命中 `P_i = 0`；`L'_i = L_i + (P_i − Q_i·P_i)`；`Outer = T_i * Outer`；结束时 `OutAnchorDisplacement = D`
+- [x] 保持 `D` 的数值 / 含义与 `PoseAnchorDisplacements`、`OutputAnchorDisplacement`、Blend 的 `D` 线性插值、debug 双球不变；全开关 OFF 逐位等价第一版
+- [ ] 按 §5.4 第 9~14 条（已按本目标改写）手算回归；回溯项只改位移通道，量级 ≈ θ(rad) × ΔD 的模长，具体数值待手算
+- [x] 回归对拍（脚本复现，非引擎）：400 组随机层配置下，改动前后每条 Pose 的最终 `D` **逐位相同**（验证 `R_i` 乘序与链式一致），全开关 OFF 时输出 Transform 与第一版逐位相同；**引擎内仍待编译验证**
 
 ---
 
@@ -1155,14 +1173,14 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | --- | --- | --- |
 | 旋转合成方式 | 已定 | Animator 内部 FQuat 连乘，对外配置 FRotator |
 | 6 自由度曲线采样 | **已实现** | `UCurveTable` + 固定行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`（一张表 = 一个效果）；曲线只给**乘性形状**，幅度仍走手动原始值；时间域可选（`bIsNormalized`：归一化进度 / 真实秒数）；读表函数 `SampleCurveTransform` 放 `UWeaponAnimatorBase`；缺行 → 保留原始值 + Warning。详见 §4.6 |
-| 位移与旋转的合成位置 | **已实现** | Animator 只产出原始 `(Q, L)`；每帧局部单一全局位移 `D` 维护 + 统一支点解析（`P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i`）+ 链式相乘都在组件 `EvaluatePose` |
-| 锚点语义 | **已实现** | **澄清：一个全局向量就能描述所有 anchor 位移，不是 per-anchor map**（所有 anchor 共享同一个 `FVector D`，`A_cur(name) = A₀(name) + D`；每 Pose 只存一个 `FVector`，不按 anchor 名维护状态）。锚点由**单一全局位移向量 `D`** 沿链传递：每条 Pose 每帧以 `Anchors` 的 `A₀(name)` 为初始点，维护一个当帧局部、父空间的全局位移 `D`（初值 0、不写回表）；任意 anchor 当前实际位置为 `A_cur(name) = A₀(name) + D`（同一向量平移所有 anchor）。每层先用更新前的 `D`，若 `TryGetAnchor` 成功则按 `P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i`、`T_i(p)=Q_i(p−P_i)+P_i+L_i` 解析支点，**本层开关不参与本层读取**。per-animator `bool bAnchorDisplacement`（默认 `false`，基类 `GetAnchorDisplacement()`）在读取后只决定本层位移是否更新传给后续层的全局 `D`：OFF 不变；ON 时 `D += O_i.RotateVector(L_i)`（平移所有 anchor）。**更新不以 anchor 查找成功为前提**：未配/未命中 anchor（`Pivot=0`）的 ON 层仍累加 `D`；`bActive=false` 的层 `L=0`，累加量为 0（无需特殊分支）。不同 anchor 名共享同一 `D`、一起平移。所有开关 OFF（`D=0`）严格退化为现行行为 `F = Trans(T_accum) ∘ R_{A₀}(Q_0·…·Q_n)`；**只补偿旋转、不补偿位移**。旧 `EWeaponAnchorMode` / `AnchorMode` 枚举与两档分支已删除（`081dc62` / `08c4516` 为历史实现；旧资产残留 `AnchorMode` 属性加载时丢弃，重存即可清理） |
-| 过渡 Blend 与锚点 | **已实现：Transform plain blend + 全局 anchor 位移同 alpha 线性插值** | Transform 仍 `FMath::Lerp` location + `FQuat::Slerp` rotation（`BlendTransforms`，不用 `FTransform::BlendWith`）；anchor 位移 `D_α = FMath::Lerp(TransitionFromAnchorDisplacement, PoseAnchorDisplacements[TargetPoseIndex], PoseTransitionAlpha)`（单一全局向量，不是 per-anchor map）。ε 短路与瞬切一致（`α ≤ ε` 取源快照、`α ≥ 1−ε` 取目标、NaN / `!(TransitionTime > eps)` 直取目标 `D`）。过渡期间 Transform 上 ~0.01 cm 漂移（两端全 OFF 实测 0.011 cm）**接受**；`D` 无漂移、端点精确。各层开关不同/前序 ON 时不做钉点保证。**旧 pinned blend 留档基于旧两档前提，已作废、不再启用、不再按新模型重推** |
+| 位移与旋转的合成位置 | **已实现** | Animator 只产出原始 `(Q, L)`；每帧局部单一全局位移 `D` 维护 + 统一支点解析（`P_i = O_i⁻¹(A₀(AnchorName) + D_i) − L_i`）+ 链式相乘都在组件 `EvaluatePose`（两遍 pass 复用缓存的原始变换已落地，见里程碑 6） |
+| 锚点语义 | **已实现（待编译 / 手算验证）** | **澄清：一个全局向量就能描述所有 anchor 位移，不是 per-anchor map**（所有 anchor 共享同一个 `FVector D`，`A_cur(name) = A₀(name) + D`；每 Pose 只存一个 `FVector`，不按 anchor 名维护状态）。每条 Pose 每帧以 `Anchors` 的 `A₀(name)` 为初始点，维护一个当帧局部、父空间的全局位移 `D`（初值 0、不写回表）；任意 anchor 当前实际位置为 `A_cur(name) = A₀(name) + D`（同一向量平移所有 anchor）。**两遍 pass 复用缓存的原始变换**：pass 1 每个 animator 恰好 `Evaluate` 一次、缓存 `(Q_i, L_i)`，累积原始旋转前缀 `R_i` 与 `D = Σ_{i，开关 ON} R_i·L_i`（**所有 ON 层的总和，不是前缀**；不查 anchor）；pass 2 复用缓存，每层读 `D_i = D −（开关_i ? R_i·L_i : 0）`（**自排除**：本层开关不改变本层读取与本层输出），`TryGetAnchor` 成功时按 `P_i = O_i⁻¹(A₀(AnchorName) + D_i) − L_i`、`T_i(p)=Q_i(p−P_i)+P_i+L_i` 解析支点。per-animator `bool bAnchorDisplacement`（默认 `false`，基类 `GetAnchorDisplacement()`）只决定本层位移是否进入**每一层都读取**的全局 `D`：OFF 不贡献；ON 时 `D` 含本层 `R_i·L_i`（平移所有 anchor）。因此 ON 层也会移动排在它**前面**的层的支点（回溯，只改位移通道，量级 ≈ θ(rad) × ΔD 的模长，纯位移层不受影响，任何层的旋转都不变）；支点输入不再依赖 ON 层在数组中的位置，但**最终 Transform 仍然依赖顺序**。**计入 `D` 不以 anchor 查找成功为前提**：未配/未命中 anchor（`Pivot=0`）的 ON 层仍贡献；`bActive=false` 的层 `L=0`，贡献为 0（无需特殊分支）。不同 anchor 名共享同一 `D`、一起平移。所有开关 OFF（`D=0`）严格退化为现行行为 `F = Trans(T_accum) ∘ R_{A₀}(Q_0·…·Q_n)`；**只补偿旋转、不补偿位移**。`D` 的数值与含义相对现行实现不变（支点矫正只改位置），`OutputAnchorDisplacement` / `PoseAnchorDisplacements` / 线性 `D` Blend / debug 双球不变。旧 `EWeaponAnchorMode` / `AnchorMode` 枚举与两档分支已删除（`081dc62` / `08c4516` 为历史实现；旧资产残留 `AnchorMode` 属性加载时丢弃，重存即可清理）。见里程碑 6 |
+| 过渡 Blend 与锚点 | **已实现：Transform plain blend + 全局 anchor 位移同 alpha 线性插值** | Transform 仍 `FMath::Lerp` location + `FQuat::Slerp` rotation（`BlendTransforms`，不用 `FTransform::BlendWith`）；anchor 位移 `D_α = FMath::Lerp(TransitionFromAnchorDisplacement, PoseAnchorDisplacements[TargetPoseIndex], PoseTransitionAlpha)`（单一全局向量，不是 per-anchor map）。ε 短路与瞬切一致（`α ≤ ε` 取源快照、`α ≥ 1−ε` 取目标、NaN / `!(TransitionTime > eps)` 直取目标 `D`）。过渡期间 Transform 上 ~0.01 cm 漂移（两端全 OFF 实测 0.011 cm）**接受**；`D` 无漂移、端点精确。各层开关不同 / 任意位置的 ON 层时不做钉点保证。**旧 pinned blend 留档基于旧两档前提，已作废、不再启用、不再按新模型重推** |
 | anchor 位移 Blend（`D`） | **已实现** | Pose 求值额外产出全局 `D` 并缓存进 `PoseAnchorDisplacements`（每 Pose 一个 `FVector`，与 `PoseOutputs` 同序）；`SetTargetPose` 同时冻结 `TransitionFromTransform` 与 `TransitionFromAnchorDisplacement`（alpha 归零），中途换目标时 Transform 与 `D` 都从屏幕当前状态继续、不回跳；完成时 `OutputAnchorDisplacement = PoseAnchorDisplacements[ActivePoseIndex]`。`UWeaponAnimatorBase::Evaluate` 无需新增第二返回值 |
-| `bAnchorFollowsWeapon` | **历史遗留（已作废）** | 早期讨论的 `bAnchorFollowsWeapon` 曾错误落地为旧两档枚举 `EWeaponAnchorMode::FollowWeapon`（`081dc62` / `08c4516`，把沿链传递的位移开关做成了本层支点选择）；旧枚举与字段已删除，现用 per-animator `bool bAnchorDisplacement`（默认 `false`，`GetAnchorDisplacement()`），需要位移传递的层重新勾选；旧资产重存即可清理残留 `AnchorMode` 属性；pinned blend 不再计划启用（旧留档已作废） |
+| `bAnchorFollowsWeapon` | **历史遗留（已作废）** | 早期讨论的 `bAnchorFollowsWeapon` 曾错误落地为旧两档枚举 `EWeaponAnchorMode::FollowWeapon`（`081dc62` / `08c4516`，把位移开关做成了本层支点选择）；旧枚举与字段已删除，现用 per-animator `bool bAnchorDisplacement`（默认 `false`，`GetAnchorDisplacement()`），需要位移进入全局 `D` 的层重新勾选；旧资产重存即可清理残留 `AnchorMode` 属性；pinned blend 不再计划启用（旧留档已作废） |
 | 锚点读数 | **已实现：派生只读 `OutputAnchorDisplacement`** | `BlueprintReadOnly, VisibleAnywhere`，与 `OutputTransform` 同帧的混合后全局 `D`（可查询）；任意 anchor 当前实际位置 = `Anchors[name] + OutputAnchorDisplacement`；不驱动任何东西。`Anchors` 原位（`A₀`）是父空间固定点、永远不动；debug 对每个 anchor 画原位黄球与位移后青球（`Anchors[name] + OutputAnchorDisplacement`） |
 | BP 破坏性变更 | 待处理 | `UWeaponAnimatorBase::Evaluate`（BlueprintCallable）今后只返回本层原始变换；直接调它拿“最终武器变换”的蓝图需要改 |
-| 链式顺序依赖 | 已定 | 数组靠前 = 更外层；靠前者旋转会带动靠后者位移（二阶量），大幅旋转放根上 |
+| 链式顺序依赖 | 已定 | 数组靠前 = 更外层；靠前者旋转会带动靠后者位移（二阶量），大幅旋转放根上；**评估顺序必须外→内**，最终 Transform 始终依赖顺序（合成不可交换）。anchor 读取不再依赖 ON 层在数组中的位置（`D` 是所有 ON 层的总和），但交换数组顺序结果仍会变 |
 | 基座识别 | 已定 | 不加根字段/标记，数组第 0 个即基座；`BuildRuntimeAnimators` 只查 Pose 非空 / 名字非空且不重复 |
 | 同一 Pose 每帧重复求值 | 已修 | `EvaluateAllPoses()` 单次循环求值全部 Pose，每帧各一次 |
 | 休眠 Pose 状态冻结 | 已修 | 全量常驻求值后不再有休眠 Pose；事件广播与状态积分始终同步 |
@@ -1177,11 +1195,11 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | 锚点未命中静默退化 | 已修 | 加载期收集缺失锚点名，去重后统一 Warning |
 | 默认值两套真值 | 已修 | profile struct 的成员初始化器是唯一来源 |
 | 公开头导出宏 / 模块依赖可见性 | 已修 | `Public/` 全部类型带 `WEAPONANIMPLUGIN_API`；`CoreUObject` / `Engine` 改 public 依赖，删掉 `Slate` / `SlateCore` |
-| 锚点帧空间误差 | **默认已解决（全 OFF 等价现行行为）** | 改造前锚点是根空间常量、效果在链中逐层内嵌，外层位移会把支点带走（实测：ADS 摆位 + roll 会让准星偏 ~1 单位）。现在默认全 OFF 时（`D=0`）按外层链与 `A_cur(name) = A₀(name) + D` 解析支点 `P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i`，旋转中心恒为父空间当前 anchor；开关 ON 有意把本层位移累加到传给后续层的全局 `D`（平移所有 anchor），供后续层绕移动后的当前 anchor 旋转 |
+| 锚点帧空间误差 | **默认已解决（全 OFF 等价现行行为）** | 改造前锚点是根空间常量、效果在链中逐层内嵌，外层位移会把支点带走（实测：ADS 摆位 + roll 会让准星偏 ~1 单位）。现在默认全 OFF 时（`D=0`）按外层链与 `A_cur(name) = A₀(name) + D` 解析支点 `P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i`，旋转中心恒为父空间当前 anchor；开关 ON 有意把本层位移放进**每一层都读取**的全局 `D`（平移所有 anchor），让所有层绕移动后的当前 anchor 旋转 |
 | `FWeaponAnimEvalSpec` 反依赖组件 | **已消除** | Animator 不再解析锚点，`WeaponAnimatorBase.cpp` 不需要反向 include 组件；`Spec.AnimComponent` 保留仅为回指 Owner |
-| 位移随旋转转动 | 已改 | 统一公式 `T_i(p) = Q_i(p − O_i⁻¹(A₀ + D) + L_i) + O_i⁻¹(A₀ + D)` 先按 `L_i` 平移、再绕父空间当前 anchor 旋转；位移在入空间生效，会被本层及外层旋转带动；旧组件 Base 数值不能直接照搬 |
+| 位移随旋转转动 | 已改 | 统一公式 `T_i(p) = Q_i(p − O_i⁻¹(A₀ + D_i) + L_i) + O_i⁻¹(A₀ + D_i)` 先按 `L_i` 平移、再绕父空间当前 anchor 旋转；位移在入空间生效，会被本层及外层旋转带动；带位移与旋转的基座数值不能直接照搬 |
 | Pivot 坐标在多个 Animator 间重复 | 已解决 | 改为资产级命名锚点表 `UWeaponAnimDefinition::Anchors` + Animator 的 `FName AnchorName`；params 只存名字与位移开关，坐标与 Poses 一起存在资产里；求值时局部 `D` / `A_cur(name)` 不持久化 |
-| 瞄具平移补偿（原 ADSCorrection） | **已废除** | 锚点（pivot）就是替代品：把准星位置配成该效果的 anchor，各层开关 OFF（默认）时支点矫正让旋转不动当前父空间 `A₀`；位移开关 ON 会更新后续层读取的全局 `D`（平移所有 anchor），不保证准星不动。平移类偏移（ADS 摆位 / bob / kick offset）仍然会有意挪动准星，瞄准 Pose 用更小的幅度 |
+| 瞄具平移补偿（原 ADSCorrection） | **已废除** | 锚点（pivot）就是替代品：把准星位置配成该效果的 anchor，各层开关 OFF（默认）时支点矫正让旋转不动当前父空间 `A₀`；位移开关 ON 会进入**每一层都读取**的全局 `D`（平移所有 anchor），不保证准星不动。平移类偏移（ADS 摆位 / bob / kick offset）仍然会有意挪动准星，瞄准 Pose 用更小的幅度 |
 | 后坐镜头震动 / 力反馈播放 | **不做** | 组件对外**驱动**只输出 Transform（`OutputAnchorDisplacement` 是派生只读读数，不驱动任何东西）；副作用驱动通道的设计还没定，等有设计再加 |
 | Animator 事件族接口 | 已定 | 能力接口（Fire / Jump / Tilt），纯 native；组件加载时缓存接口列表，运行期零 Cast |
 | 查询方法归属 | 只留纯状态查询 + 派生只读读数 | `GetTiltDirection` / `GetJumpState` 用 `UFUNCTION(BlueprintPure)`；唯一的派生只读读数是 `OutputAnchorDisplacement`；给外部消费者用的其他 getter 全部删除（组件层没有副作用驱动通道） |
@@ -1193,5 +1211,4 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | `"StructUtils"` 依赖 | 已澄清（5.8） | 属于 `CoreUObject`，不要加旧实验模块；加了会 UBT 报错 |
 | 编辑器预览 | 待实现 | `OnConstruction` 构建 + `bTickInEditor`；目前调参必须进 PIE |
 | 内容资产 | 待创建 | `Content/` 里还没有 `UWeaponAnimDefinition`，新系统尚未在编辑器 / PIE 里跑过 |
-| 旧类重命名重定向 | 待处理（本次跳过） | `CPP_WeaponAnimComponent` → `CPP_WeaponAnimComponent_OLD` 没有 `CoreRedirects`，旧资产手动迁移 |
 | 自动化测试 | 不做 | 维持人工测试，验证项见 5.4 |

@@ -6,7 +6,7 @@
 #include "WeaponAnimatorBase.h"
 #include "WeaponAnimator_Bob.generated.h"
 
-/** Bob parameters (ported from UCPP_WeaponAnimComponent_OLD) */
+/** Bob parameters (ported from the legacy single-component implementation) */
 USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponBobStruct
 {
