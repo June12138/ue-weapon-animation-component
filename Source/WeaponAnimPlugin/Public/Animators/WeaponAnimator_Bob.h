@@ -70,8 +70,8 @@ struct WEAPONANIMPLUGIN_API FWeaponBobParams : public FWeaponAnimatorParamsBase
  * between interpolates the parameters.
  *
  * The phase is integrated from Spec.DeltaTime, so it stays continuous while the blended
- * frequency changes. Every pose therefore runs its own phase: two poses with different
- * frequencies can never be in phase anyway, and blending their outputs is unaffected.
+ * frequency changes. Phase belongs to the pool entry (one state): poses that share this entry
+ * also share its phase; poses that need different frequencies use separate entries.
  */
 UCLASS()
 class WEAPONANIMPLUGIN_API UWeaponAnimator_Bob : public UWeaponAnimatorBase

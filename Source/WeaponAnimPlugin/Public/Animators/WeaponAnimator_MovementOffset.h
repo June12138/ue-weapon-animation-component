@@ -27,7 +27,7 @@ struct WEAPONANIMPLUGIN_API FWeaponMovementOffsetParams : public FWeaponAnimator
 /**
  * Movement offset: leans the weapon against the movement intent and rolls it slightly with
  * the lateral input. Purely input driven; whether it should fade out while aiming is a pose
- * decision (the aiming pose simply uses a different / disabled instance).
+ * decision (the aiming pose simply disables the layer or uses a different pool entry).
  *
  * Spec.InputVector is in aim space (X = forward, Y = right), which is what the component
  * converts the world space movement input into.

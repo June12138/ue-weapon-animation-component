@@ -9,14 +9,84 @@
 #include "WeaponAnimDefinition.generated.h"
 
 /**
- * One pose: a name plus its chained animator params.
+ * One entry of the animator pool: one effect = a name plus its params.
  *
- * Chained composition: earlier elements are the outer (parent) transforms, so element 0 acts
- * as the base of the pose. Animators are stored as params structs (pure data), so copying a
- * pose is a plain value copy; the animator objects are created at load time.
+ * The runtime animator object (one instance, one state) is created from Params at load time; every
+ * pose that references this entry shares that same instance, so the effect is configured once,
+ * evaluated once per frame and keeps one state.
  *
- * Deliberately not BlueprintType: TInstancedStruct is a C++-side container, so the pose is
+ * Deliberately not BlueprintType: TInstancedStruct is a C++-side container, so the pool is
  * authored in the details panel only.
+ */
+USTRUCT()
+struct WEAPONANIMPLUGIN_API FWeaponAnimatorEntry
+{
+	GENERATED_BODY()
+
+	/** Unique name inside the pool; FWeaponPoseLayer references the entry by this name */
+	UPROPERTY(EditAnywhere, Category = "Animator")
+	FName AnimatorName;
+
+	/** Pure data params; AssociatedAnimatorClass is hardcoded in the concrete params constructor */
+	UPROPERTY(EditAnywhere, Category = "Animator")
+	TInstancedStruct<FWeaponAnimatorParamsBase> Params;
+};
+
+/**
+ * One layer of a pose: how this pose uses one pool entry.
+ *
+ * Anchor configuration lives here (not on the animator params) because the anchor is pose-space
+ * geometry: the same pool entry can pivot around different anchors or push the global anchor
+ * displacement in one pose and not in another without being copied.
+ */
+USTRUCT()
+struct WEAPONANIMPLUGIN_API FWeaponPoseLayer
+{
+	GENERATED_BODY()
+
+	/** Pool entry name this layer references (editor: dropdown of the owning pool's names) */
+	UPROPERTY(EditAnywhere, Category = "Layer", meta = (GetOptions = "GetAnimatorNameOptions"))
+	FName AnimatorName;
+
+	/** Whether this pose uses this layer; false skips the layer (identity layer, contributes nothing to D) */
+	UPROPERTY(EditAnywhere, Category = "Layer")
+	bool bEnabled = true;
+
+	/**
+	 * Named anchor (the config asset's anchor table) this layer's rotation is applied around;
+	 * None = no pivot correction (rotates about its own origin).
+	 *
+	 * Every layer of a pose reads the same anchor position: Anchors[AnchorName] plus the unified
+	 * global anchor displacement D of the pose (the sum of the raw displacements of the enabled
+	 * layers whose bAnchorDisplacement switch is on). The layer's own switch does not change how it
+	 * reads the anchor - it only decides whether its own displacement is part of D.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Layer")
+	FName AnchorName;
+
+	/**
+	 * Whether this layer's displacement moves the shared global anchor displacement of the pose.
+	 *
+	 * False (default): the layer's displacement does not enter D, so it does not move the anchor for
+	 * any layer. True: the layer's raw displacement is added to the unified D that every layer's
+	 * anchor reads (all anchors translate together). Every layer, ON or OFF, rotates around
+	 * Anchors[Name] + D; the switch only decides whether this layer contributes to D.
+	 *
+	 * The update is not gated on a usable AnchorName: a layer without a pivot still moves the
+	 * anchors for the other layers.
+	 */
+	UPROPERTY(EditAnywhere, Category = "Layer")
+	bool bAnchorDisplacement = false;
+};
+
+/**
+ * One pose: a name plus its ordered layers.
+ *
+ * Chained composition: earlier layers are the outer (parent) transforms, so layer 0 acts as the
+ * base of the pose. Layers only reference pool entries and carry per-pose layer config; the pool
+ * entries themselves are pure effect data, so copying a pose is a plain value copy.
+ *
+ * Deliberately not BlueprintType: TInstancedStruct is a C++-side container.
  */
 USTRUCT()
 struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
@@ -26,13 +96,13 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
 	UPROPERTY(EditAnywhere, Category = "Pose")
 	FName PoseName;
 
-	/** Chained composition: earlier elements are outer transforms; element 0 is the base */
-	UPROPERTY(EditAnywhere, Category = "Animators")
-	TArray<TInstancedStruct<FWeaponAnimatorParamsBase>> Animators;
+	/** Chained composition: earlier layers are outer transforms; layer 0 is the base by convention */
+	UPROPERTY(EditAnywhere, Category = "Layer")
+	TArray<FWeaponPoseLayer> Layers;
 };
 
 /**
- * Animation config asset: a set of pose entries plus the anchor table they reference.
+ * Animation config asset: the animator pool, the pose entries and the anchor table they reference.
  *
  * The anchors are rest points in the parent space (the space the pose output ends up in). Every
  * layer reads its anchor at Anchors[name] + D, where D is the unified global anchor displacement
@@ -48,17 +118,37 @@ class WEAPONANIMPLUGIN_API UWeaponAnimDefinition : public UDataAsset
 {
 	GENERATED_BODY()
 public:
+	/** The animator pool: one entry per effect, referenced by pose layers by name */
+	UPROPERTY(EditDefaultsOnly, Category = "Animators")
+	TArray<FWeaponAnimatorEntry> Animators;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Poses")
 	TArray<FWeaponPoseEntry> Poses;
 
 	/**
 	 * Named pivot points in the parent space (the space the pose output ends up in), referenced
-	 * by the pose params' AnchorName.
+	 * by the pose layers' AnchorName.
 	 *
-	 * The keys are the names the animators use (Shoulder, Grip, Sight, ...), the values are
-	 * points in the parent space. Loading this asset copies the table into the component, so one
-	 * asset carries everything a weapon's animation needs.
+	 * The keys are the names the layers use (Shoulder, Grip, Sight, ...), the values are points in
+	 * the parent space. Loading this asset copies the table into the component, so one asset
+	 * carries everything a weapon's animation needs.
 	 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Anchor")
 	TMap<FName, FVector> Anchors;
+
+	/** Names of the pool entries, for the layer AnimatorName dropdown (meta GetOptions) */
+	UFUNCTION()
+	TArray<FString> GetAnimatorNameOptions() const
+	{
+		TArray<FString> Options;
+		Options.Reserve(Animators.Num());
+		for (const FWeaponAnimatorEntry& Entry : Animators)
+		{
+			if (!Entry.AnimatorName.IsNone())
+			{
+				Options.Add(Entry.AnimatorName.ToString());
+			}
+		}
+		return Options;
+	}
 };

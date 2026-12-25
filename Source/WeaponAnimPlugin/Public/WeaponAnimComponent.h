@@ -15,14 +15,26 @@
 class UWeaponAnimDefinition;
 class USceneComponent;
 
-/** Runtime animators of one pose, parallel to FWeaponPoseEntry::Animators */
-USTRUCT()
-struct WEAPONANIMPLUGIN_API FWeaponPoseRuntime
+/** One resolved layer of a pose (resolved to a pool index at load time, so runtime does no name lookups) */
+struct FWeaponRuntimeLayer
 {
-	GENERATED_BODY()
+	/** Index into RuntimeAnimators / RawTransforms */
+	int32 PoolIndex = INDEX_NONE;
 
-	UPROPERTY()
-	TArray<TObjectPtr<UWeaponAnimatorBase>> Animators;
+	/** Mirrors FWeaponPoseLayer::bEnabled; false skips the layer (identity layer) */
+	bool bEnabled = true;
+
+	/** Anchor name resolved from the layer's AnchorName */
+	FName AnchorName;
+
+	/** Mirrors FWeaponPoseLayer::bAnchorDisplacement */
+	bool bAnchorDisplacement = false;
+};
+
+/** Runtime layers of one pose, parallel to FWeaponPoseEntry::Layers */
+struct FWeaponPoseRuntime
+{
+	TArray<FWeaponRuntimeLayer> Layers;
 };
 
 UCLASS(ClassGroup=(Custom), Blueprintable, meta=(BlueprintSpawnableComponent))
@@ -44,15 +56,25 @@ public:
 	                           FActorComponentTickFunction* ThisTickFunction) override;
 
 	/**
-	 * Optional data asset. When set, LoadAnimDefinition copies its poses into Poses; when empty,
-	 * the inline Poses below are used as-is.
+	 * Optional data asset. When set, LoadAnimDefinition copies its animator pool, poses and
+	 * anchors into this component; when empty, the inline copies below are used as-is.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WeaponAnim")
 	TObjectPtr<UWeaponAnimDefinition> AnimDefinition;
 
 	/**
-	 * Poses of this weapon. Each entry is a name plus its chained animator params; entries
-	 * earlier in a pose's animator array are outer transforms, so element 0 is the base.
+	 * Animator pool of this weapon: one entry per effect (name + params). Pose layers reference an
+	 * entry by AnimatorName, so several poses can share one effect (configured once, evaluated
+	 * once per frame, one state).
+	 * Editing this at runtime requires calling LoadAnimDefinition again to rebuild animators.
+	 */
+	UPROPERTY(EditAnywhere, Category = "WeaponAnim")
+	TArray<FWeaponAnimatorEntry> Animators;
+
+	/**
+	 * Poses of this weapon. Each entry is a name plus its ordered layers; earlier layers are
+	 * outer transforms, so layer 0 is the base. A layer references a pool entry by name and
+	 * carries the per-pose anchor config (AnchorName / bAnchorDisplacement / bEnabled).
 	 * Editing this at runtime requires calling LoadAnimDefinition again to rebuild animators.
 	 */
 	UPROPERTY(EditAnywhere, Category = "WeaponAnim")
@@ -61,9 +83,10 @@ public:
 	// --- lifecycle ---
 
 	/**
-	 * Copies the poses out of AnimDefinition (when set) and rebuilds the runtime animators.
-	 * Must be called again after Poses / the params are changed at runtime. The pose the
-	 * component is currently on is preserved by name when the new list still contains it.
+	 * Copies the pool, poses and anchors out of AnimDefinition (when set) and rebuilds the runtime
+	 * animators. Must be called again after Animators / Poses / the params are changed at runtime.
+	 * The pose the component is currently on is preserved by name when the new list still contains
+	 * it.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
 	void LoadAnimDefinition();
@@ -71,7 +94,7 @@ public:
 	/**
 	 * Clears every animator's runtime state (recoil kick, bob phase, jump phase, smoothed
 	 * offsets) without rebuilding the animators. Use on respawn / reload; use
-	 * LoadAnimDefinition when the pose list itself changed.
+	 * LoadAnimDefinition when the pool or pose list itself changed.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
 	void ResetAnimatorStates();
@@ -79,6 +102,10 @@ public:
 	/** False until BeginPlay / LoadAnimDefinition has built the runtime animators */
 	UFUNCTION(BlueprintPure, Category = "WeaponAnim")
 	bool IsInitialized() const { return bAnimatorsBuilt; }
+
+	/** Names of the pool entries, for the layer AnimatorName dropdown (meta GetOptions) */
+	UFUNCTION()
+	TArray<FString> GetAnimatorNameOptions() const;
 
 	// --- pose selection ---
 
@@ -92,15 +119,16 @@ public:
 	// --- animator lookup ---
 
 	/**
-	 * Returns every runtime animator of every pose whose class is AnimatorClass or a subclass.
+	 * Returns every runtime animator in the pool whose class is AnimatorClass or a subclass.
 	 *
 	 * Generic query for low-generality animators whose own Blueprint functions act as their input
-	 * channel, so the component does not need to know them. The list includes instances of all
-	 * poses (every pose is evaluated every frame), so callers that set per-animator state should
-	 * update every returned instance to keep pose switches pop-free.
+	 * channel, so the component does not need to know them. There is one instance per pool entry;
+	 * an entry shared by several poses appears once. The list includes every entry of the pool
+	 * (every entry is evaluated every frame), so callers that set per-animator state should update
+	 * every returned instance to keep pose switches pop-free.
 	 *
 	 * Lifetime: the animators are owned by this component and rebuilt by LoadAnimDefinition. Do not
-	 * cache the returned references across a rebuild: they are only valid until the animator set is
+	 * cache the returned references across a rebuild: they are only valid until the animator pool is
 	 * rebuilt; call FindAnimatorsByClass again after LoadAnimDefinition.
 	 */
 	UFUNCTION(BlueprintPure, Category = "WeaponAnim")
@@ -120,7 +148,7 @@ public:
 	UPROPERTY(BlueprintReadOnly, VisibleAnywhere, Category = "WeaponAnim")
 	FVector OutputAnchorDisplacement = FVector::ZeroVector;
 
-	// --- gameplay events, broadcast to every animator of every pose ---
+	// --- gameplay events, broadcast to every animator in the pool ---
 	/**
 	 * One shot.
 	 * @param RecoilDirection recoil of the shot in the aim plane (X = horizontal, Y = vertical).
@@ -181,21 +209,24 @@ public:
 	void DetachDebugger();
 
 private:
-	/** Animators instantiated from the params, one list per pose (same order as Poses) */
+	/** Runtime animators instantiated from the pool, parallel to Animators (same order) */
 	UPROPERTY()
-	TArray<FWeaponPoseRuntime> RuntimePoses;
-
-	/** Output of every pose for the current frame, filled by EvaluateAllPoses */
-	TArray<FTransform> PoseOutputs;
-	/** Final global anchor displacement of every pose for the current frame, parallel to PoseOutputs */
-	TArray<FVector> PoseAnchorDisplacements;
+	TArray<TObjectPtr<UWeaponAnimatorBase>> RuntimeAnimators;
 
 	/**
-	 * Per-pose, per-frame scratch of EvaluatePose: the raw transform of every layer of the pose
-	 * being evaluated (written by pass 1, read by pass 2). Reused across poses and frames so the two
-	 * passes never allocate; component state, never cached on an animator.
+	 * Raw transform of every runtime animator for the current frame, parallel to RuntimeAnimators.
+	 * Filled once per frame by EvaluateAnimators and read by EvaluatePose (two anchor passes).
+	 * Per-frame component state, never cached on an animator.
 	 */
-	TArray<FTransform> RawTransformScratch;
+	TArray<FTransform> RawTransforms;
+
+	/** Resolved layers of every pose, parallel to Poses (same order) */
+	TArray<FWeaponPoseRuntime> RuntimePoses;
+
+	/** Output of the target pose for the current frame, indexed like Poses */
+	TArray<FTransform> PoseOutputs;
+	/** Final global anchor displacement of the target pose for the current frame, parallel to PoseOutputs */
+	TArray<FVector> PoseAnchorDisplacements;
 
 	bool bAnimatorsBuilt = false;
 	bool bWarnedNotInitialized = false;
@@ -232,35 +263,35 @@ private:
 	/**
 	 * Looks an anchor up in the table.
 	 *
-	 * False when the name is None or not in the table: such an animator has no pivot and
+	 * False when the name is None or not in the table: such a layer has no pivot and
 	 * rotates around its own origin, like before.
 	 */
 	bool TryGetAnchor(FName AnchorName, FVector& OutPosition) const;
 	int32 FindPoseIndex(FName PoseName) const;
 	/**
-	 * Evaluates one pose entry, chaining its animators (earlier = outer), in two passes over one
-	 * cached raw transform per animator.
+	 * Evaluates every animator in the pool exactly once for this frame and caches its raw rigid
+	 * transform in RawTransforms (parallel to RuntimeAnimators). Independent of poses and anchors.
+	 */
+	void EvaluateAnimators();
+	/**
+	 * Chains one pose from the cached RawTransforms, in two passes over its resolved layers.
 	 *
-	 * Pass 1 evaluates every animator exactly once and accumulates the unified global anchor
-	 * displacement D of the pose: D = sum over the layers whose bAnchorDisplacement switch is ON of
-	 * L_i, their raw local displacement. It is a plain sum in the rest frame, so D does not depend on
-	 * the array order, and it is not gated on the anchor lookup. Pass 2 resolves every pivot against
-	 * that same anchor A0 + D: Pivot = Outer^-1(Anchors[AnchorName] + D) - L, so every layer rotates
-	 * about the same parent-space anchor (an OFF layer simply does not contribute to D). Evaluate is
-	 * never called twice per frame. OutAnchorDisplacement receives D, the exact parent-space
-	 * displacement of the anchor caused by the ON layers.
+	 * Pass 1 accumulates the unified global anchor displacement D of the pose: D = sum over enabled
+	 * layers whose bAnchorDisplacement switch is ON of L_i, their raw local displacement. It is a
+	 * plain sum in the rest frame, so D does not depend on the layer order, and it is not gated on
+	 * the anchor lookup. Pass 2 resolves every enabled layer's pivot against that same anchor
+	 * A0 + D: Pivot = Outer^-1(Anchors[AnchorName] + D) - L, so every layer rotates about the same
+	 * parent-space anchor (an OFF layer simply does not contribute to D). Never calls Evaluate:
+	 * this is a pure function of the cached raw transforms, the layer config and the anchor table.
+	 * OutAnchorDisplacement receives D, the exact parent-space displacement of the anchor caused by
+	 * the ON layers.
 	 */
 	FTransform EvaluatePose(int32 PoseIndex, FVector& OutAnchorDisplacement);
-	/**
-	 * Evaluates every pose exactly once and caches the results. Must not be called twice in the
-	 * same frame: evaluating a pose twice advances its stateful animators at double speed.
-	 */
-	void EvaluateAllPoses();
-	/** Output of one pose from the last EvaluateAllPoses call; identity for an invalid index */
+	/** Output of one pose from the last evaluation; identity for an invalid index */
 	FTransform GetPoseOutput(int32 PoseIndex) const;
-	/** Anchor displacement of one pose from the last EvaluateAllPoses call; zero for an invalid index */
+	/** Anchor displacement of one pose from the last evaluation; zero for an invalid index */
 	FVector GetPoseAnchorDisplacement(int32 PoseIndex) const;
-	/** Instantiates RuntimePoses from the params in Poses and validates them */
+	/** Instantiates RuntimeAnimators from Animators and resolves RuntimePoses, validating both */
 	void BuildRuntimeAnimators();
 	/** Warns once when an event arrives before the animators exist, and reports whether to proceed */
 	bool EnsureInitialized(const TCHAR* Context);
@@ -276,8 +307,8 @@ private:
 	// --- event dispatch caches ---
 	// Built once whenever the animator set changes (RebuildAnimatorCaches), so broadcasting an
 	// event is a plain loop over the matching capability list with no Cast. The animators
-	// themselves are kept alive by the UPROPERTY on RuntimePoses, which makes the raw interface
-	// pointers safe; rebuild the caches whenever the animator set is rebuilt.
+	// themselves are kept alive by the UPROPERTY on RuntimeAnimators, which makes the raw interface
+	// pointers safe; rebuild the caches whenever the animator pool is rebuilt.
 	TArray<IWeaponFireAnimator*> FireAnimators;
 	TArray<IWeaponJumpAnimator*> JumpAnimators;
 	TArray<IWeaponTiltAnimator*> TiltAnimators;
@@ -291,7 +322,7 @@ private:
 	FName DebuggerSocketName = NAME_None;
 #endif
 
-	/** Visits every runtime animator and caches the capability interfaces it implements */
+	/** Visits every runtime animator in the pool and caches the capability interfaces it implements */
 	void RebuildAnimatorCaches();
 	/** Empties the event caches; must happen before the animators they point at are released */
 	void ClearAnimatorCaches();

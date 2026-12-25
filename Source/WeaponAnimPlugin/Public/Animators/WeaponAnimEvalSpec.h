@@ -8,8 +8,8 @@
 class UWeaponAnimComponent;
 
 /**
- * Per-frame data shared by every pose and animator.
- * Assembled by UWeaponAnimComponent once per tick, before any pose is evaluated.
+ * Per-frame data shared by every animator in the pool.
+ * Assembled by UWeaponAnimComponent once per tick, before any animator is evaluated.
  *
  * Deliberately small: anything state-like (stance, ADS, weapon specific presets) belongs to
  * the pose, and anything derived (speed ratios, blended weights) is computed by the animator

@@ -173,8 +173,6 @@ void UWeaponAnimatorBase::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>
 	// let subclasses read their own fields in their override (which must call Super::Init).
 	if (const FWeaponAnimatorParamsBase* BaseParams = Params.GetPtr<FWeaponAnimatorParamsBase>())
 	{
-		AnchorName = BaseParams->AnchorName;
-		bAnchorDisplacement = BaseParams->bAnchorDisplacement;
 		bActive = BaseParams->bActive;
 	}
 }
@@ -198,8 +196,9 @@ FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	}
 
 	// The animator only produces its own local transform. The pivot correction around the
-	// anchor is applied by the component while it chains the pose (see EvaluatePose), because
-	// the pivot of a layer depends on the outer chain and therefore cannot be resolved here.
+	// layer's anchor is applied by the component while it chains the pose (see EvaluatePose),
+	// because the pivot of a layer depends on the outer chain and the pose's anchor state, and
+	// therefore cannot be resolved here.
 	//
 	// This system is rigid-only, so force scale to 1 and keep upstream transform multiplication
 	// clean (the component inverts the outer chain to resolve the pivots).

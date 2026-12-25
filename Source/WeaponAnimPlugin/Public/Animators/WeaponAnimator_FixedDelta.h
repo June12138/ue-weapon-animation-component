@@ -20,7 +20,7 @@ struct WEAPONANIMPLUGIN_API FWeaponFixedDeltaParams : public FWeaponAnimatorPara
 };
 
 /**
- * Constant offset. Used as the pose base when placed first in the array
+ * Constant offset. Used as the pose base when its layer is first in the pose's layer array
  * (the old Base / BaseRotation), or as a plain fixed offset effect (e.g. ADS offset).
  */
 UCLASS()

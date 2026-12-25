@@ -46,7 +46,8 @@ struct WEAPONANIMPLUGIN_API FWeaponProximityParams : public FWeaponAnimatorParam
  * Low-generality effect, so the input does not go through FWeaponAnimEvalSpec or a capability
  * interface: gameplay Blueprint looks the instances up with
  * UWeaponAnimComponent::FindAnimatorsByClass and calls SetProximityDistance on every instance
- * returned (all poses carry their own instance and all poses are evaluated every frame).
+ * returned (one instance per pool entry; a shared entry appears once and every entry is
+ * evaluated every frame).
  *
  * Distance is stored per animator and smoothed internally by FWeaponValueDriver towards the
  * externally set target; the smoothed distance is normalized by MaxDistance and sampled as an
@@ -67,7 +68,7 @@ public:
 	/**
 	 * Sets the target raw distance in cm for this animator; the internal driver moves towards it.
 	 *
-	 * Call it on every instance returned by FindAnimatorsByClass so no pose is left with a stale
+	 * Call it on every instance returned by FindAnimatorsByClass so no entry is left with a stale
 	 * target. Distance is clamped to [0, MaxDistance]: 0 is touching the obstacle (full curve
 	 * input), MaxDistance and above (or a NaN distance) is no retract.
 	 */

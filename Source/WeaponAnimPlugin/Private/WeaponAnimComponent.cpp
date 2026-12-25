@@ -28,20 +28,30 @@ namespace
 	constexpr float DebugAnchorThickness = 0.05f;
 #endif
 
-	/** Visits every runtime animator of every pose (null entries skipped) */
+	/** Visits every runtime animator in the pool (null entries skipped) */
 	template <typename FuncType>
-	void ForEachAnimator(const TArray<FWeaponPoseRuntime>& RuntimePoses, FuncType&& Func)
+	void ForEachAnimator(const TArray<TObjectPtr<UWeaponAnimatorBase>>& RuntimeAnimators, FuncType&& Func)
 	{
-		for (const FWeaponPoseRuntime& Pose : RuntimePoses)
+		for (const TObjectPtr<UWeaponAnimatorBase>& Animator : RuntimeAnimators)
 		{
-			for (const TObjectPtr<UWeaponAnimatorBase>& Animator : Pose.Animators)
+			if (Animator)
 			{
-				if (Animator)
-				{
-					Func(*Animator);
-				}
+				Func(*Animator);
 			}
 		}
+	}
+
+	/** Comma-separated pool entry names for warning messages */
+	FString JoinPoolNames(const TMap<FName, int32>& PoolIndexByName)
+	{
+		TArray<FString> Names;
+		Names.Reserve(PoolIndexByName.Num());
+		for (const TPair<FName, int32>& Pair : PoolIndexByName)
+		{
+			Names.Add(Pair.Key.ToString());
+		}
+		Names.Sort();
+		return FString::Join(Names, TEXT(", "));
 	}
 }
 
@@ -74,14 +84,83 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 	// the window between "old animators released" and "new caches built" holds no stale pointers.
 	ClearAnimatorCaches();
 
+	// 1. Pool: one runtime animator per entry, parallel to Animators (null slots keep the index)
+	RuntimeAnimators.Reset();
+	RuntimeAnimators.Reserve(Animators.Num());
+	RawTransforms.Init(FTransform::Identity, Animators.Num());
+
+	TMap<FName, int32> PoolIndexByName;
+	TSet<FName> MissingAnchors;
+	TSet<FName> ReferencedEntries;
+
+	for (int32 PoolIndex = 0; PoolIndex < Animators.Num(); ++PoolIndex)
+	{
+		const FWeaponAnimatorEntry& Entry = Animators[PoolIndex];
+
+		if (Entry.AnimatorName.IsNone())
+		{
+			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: animator entry %d has no AnimatorName"),
+				*GetName(), PoolIndex);
+		}
+		else if (PoolIndexByName.Contains(Entry.AnimatorName))
+		{
+			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: duplicate AnimatorName '%s'"),
+				*GetName(), *Entry.AnimatorName.ToString());
+		}
+		else
+		{
+			PoolIndexByName.Add(Entry.AnimatorName, PoolIndex);
+		}
+
+		const FWeaponAnimatorParamsBase* ParamsBase = Entry.Params.GetPtr<FWeaponAnimatorParamsBase>();
+		if (!ParamsBase)
+		{
+			UE_LOG(LogWeaponAnimComponent, Warning,
+				TEXT("%s: animator entry '%s' has empty / invalid params; the entry is skipped"),
+				*GetName(), *Entry.AnimatorName.ToString());
+			RuntimeAnimators.Add(nullptr);
+			continue;
+		}
+
+		UClass* AnimatorClass = ParamsBase->AssociatedAnimatorClass.Get();
+
+		// The class has to be a concrete animator. TSubclassOf only guarantees the type at
+		// compile time: a value loaded from an asset is not checked against the meta class, so
+		// a damaged asset can hold null, an abstract class (NewObject on one is a hard check
+		// failure in Development) or an unrelated class (a bad cast down to the animator).
+		if (!AnimatorClass
+			|| !AnimatorClass->IsChildOf(UWeaponAnimatorBase::StaticClass())
+			|| AnimatorClass->HasAnyClassFlags(CLASS_Abstract))
+		{
+			UE_LOG(LogWeaponAnimComponent, Warning,
+				TEXT("%s: animator entry '%s' has params of type '%s' with an unusable AssociatedAnimatorClass ('%s'); the entry is skipped"),
+				*GetName(), *Entry.AnimatorName.ToString(), *Entry.Params.GetScriptStruct()->GetName(),
+				*GetNameSafe(AnimatorClass));
+			RuntimeAnimators.Add(nullptr);
+			continue;
+		}
+
+		UWeaponAnimatorBase* Animator = NewObject<UWeaponAnimatorBase>(this, AnimatorClass);
+		if (!Animator)
+		{
+			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: failed to create animator of class '%s'"),
+				*GetName(), *AnimatorClass->GetName());
+			RuntimeAnimators.Add(nullptr);
+			continue;
+		}
+
+		// The params are handed over as a read-only copy; the animator keeps its own value
+		Animator->Init(Entry.Params);
+		RuntimeAnimators.Add(Animator);
+	}
+
+	// 2. Poses: resolve each layer's AnimatorName to a pool index
 	RuntimePoses.Reset();
 	RuntimePoses.SetNum(Poses.Num());
 	PoseOutputs.Init(FTransform::Identity, Poses.Num());
 	PoseAnchorDisplacements.Init(FVector::ZeroVector, Poses.Num());
 
-	// Every pose needs animators and a unique, non-empty name
 	TSet<FName> PoseNames;
-	TSet<FName> MissingAnchors;
 
 	for (int32 PoseIndex = 0; PoseIndex < Poses.Num(); ++PoseIndex)
 	{
@@ -101,62 +180,57 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 			PoseNames.Add(Pose.PoseName);
 		}
 
-		if (Pose.Animators.Num() == 0)
+		if (Pose.Layers.Num() == 0)
 		{
-			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose '%s' has no animator"),
+			UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose '%s' has no layer"),
 				*GetName(), *Pose.PoseName.ToString());
 		}
 
-		for (const TInstancedStruct<FWeaponAnimatorParamsBase>& Params : Pose.Animators)
+		TSet<FName> SeenEntries;
+		for (const FWeaponPoseLayer& Layer : Pose.Layers)
 		{
-			const FWeaponAnimatorParamsBase* ParamsBase = Params.GetPtr<FWeaponAnimatorParamsBase>();
-			if (!ParamsBase)
-			{
-				UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: pose '%s' has an empty / invalid params entry"),
-					*GetName(), *Pose.PoseName.ToString());
-				continue;
-			}
-
-			// Anchors are resolved by name on every evaluation and an unknown name silently
-			// degrades to "rotate about the origin", so collect the typos here and report them
-			// once instead of paying for a warning every frame. An unnamed anchor is the normal
-			// "no pivot" case. Note: bAnchorDisplacement is independent of the anchor lookup, so
-			// it never needs a warning here.
-			const bool bAnchorNamed = !ParamsBase->AnchorName.IsNone();
-			const bool bAnchorKnown = bAnchorNamed && Anchors.Contains(ParamsBase->AnchorName);
-			if (bAnchorNamed && !bAnchorKnown)
-			{
-				MissingAnchors.Add(ParamsBase->AnchorName);
-			}
-
-			UClass* AnimatorClass = ParamsBase->AssociatedAnimatorClass.Get();
-
-			// The class has to be a concrete animator. TSubclassOf only guarantees the type at
-			// compile time: a value loaded from an asset is not checked against the meta class, so
-			// a damaged asset can hold null, an abstract class (NewObject on one is a hard check
-			// failure in Development) or an unrelated class (a bad cast down to the animator).
-			if (!AnimatorClass
-				|| !AnimatorClass->IsChildOf(UWeaponAnimatorBase::StaticClass())
-				|| AnimatorClass->HasAnyClassFlags(CLASS_Abstract))
+			const int32* FoundIndex = PoolIndexByName.Find(Layer.AnimatorName);
+			if (!FoundIndex || !RuntimeAnimators.IsValidIndex(*FoundIndex) || !RuntimeAnimators[*FoundIndex])
 			{
 				UE_LOG(LogWeaponAnimComponent, Warning,
-					TEXT("%s: pose '%s' has params of type '%s' with an unusable AssociatedAnimatorClass ('%s'); the animator is skipped"),
-					*GetName(), *Pose.PoseName.ToString(), *Params.GetScriptStruct()->GetName(),
-					*GetNameSafe(AnimatorClass));
+					TEXT("%s: pose '%s' references unknown animator '%s' (pool: %s); the layer is skipped"),
+					*GetName(), *Pose.PoseName.ToString(), *Layer.AnimatorName.ToString(),
+					*JoinPoolNames(PoolIndexByName));
 				continue;
 			}
 
-			UWeaponAnimatorBase* Animator = NewObject<UWeaponAnimatorBase>(this, AnimatorClass);
-			if (!Animator)
+			if (!Layer.AnchorName.IsNone() && !Anchors.Contains(Layer.AnchorName))
 			{
-				UE_LOG(LogWeaponAnimComponent, Warning, TEXT("%s: failed to create animator of class '%s'"),
-					*GetName(), *AnimatorClass->GetName());
-				continue;
+				MissingAnchors.Add(Layer.AnchorName);
 			}
 
-			// The params are handed over as a read-only copy; the animator keeps its own value
-			Animator->Init(Params);
-			RuntimePoses[PoseIndex].Animators.Add(Animator);
+			if (SeenEntries.Contains(Layer.AnimatorName))
+			{
+				UE_LOG(LogWeaponAnimComponent, Verbose,
+					TEXT("%s: pose '%s' references animator '%s' more than once"),
+					*GetName(), *Pose.PoseName.ToString(), *Layer.AnimatorName.ToString());
+			}
+			SeenEntries.Add(Layer.AnimatorName);
+
+			ReferencedEntries.Add(Layer.AnimatorName);
+
+			FWeaponRuntimeLayer RuntimeLayer;
+			RuntimeLayer.PoolIndex = *FoundIndex;
+			RuntimeLayer.bEnabled = Layer.bEnabled;
+			RuntimeLayer.AnchorName = Layer.AnchorName;
+			RuntimeLayer.bAnchorDisplacement = Layer.bAnchorDisplacement;
+			RuntimePoses[PoseIndex].Layers.Add(RuntimeLayer);
+		}
+	}
+
+	// 3. Validation: pool entries no pose references are still evaluated and still receive events
+	for (const FWeaponAnimatorEntry& Entry : Animators)
+	{
+		if (!Entry.AnimatorName.IsNone() && !ReferencedEntries.Contains(Entry.AnimatorName))
+		{
+			UE_LOG(LogWeaponAnimComponent, Warning,
+				TEXT("%s: animator '%s' is not referenced by any pose; it is still evaluated and still receives events"),
+				*GetName(), *Entry.AnimatorName.ToString());
 		}
 	}
 
@@ -175,7 +249,7 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 	for (const FName& MissingAnchor : MissingAnchors)
 	{
 		UE_LOG(LogWeaponAnimComponent, Warning,
-			TEXT("%s: anchor '%s' is referenced by a pose but is not in the anchor table (Anchors / AnimDefinition->Anchors); those animators rotate about the origin"),
+			TEXT("%s: anchor '%s' is referenced by a pose layer but is not in the anchor table (Anchors / AnimDefinition->Anchors); those layers rotate about the origin"),
 			*GetName(), *MissingAnchor.ToString());
 	}
 
@@ -196,7 +270,7 @@ void UWeaponAnimComponent::RebuildAnimatorCaches()
 
 	// Only animators implementing a given capability end up in its list, so dispatch never has to
 	// test whether an animator cares about the event.
-	ForEachAnimator(RuntimePoses, [this](UWeaponAnimatorBase& Animator)
+	ForEachAnimator(RuntimeAnimators, [this](UWeaponAnimatorBase& Animator)
 	{
 		if (IWeaponFireAnimator* Fire = Cast<IWeaponFireAnimator>(&Animator))
 		{
@@ -230,6 +304,20 @@ bool UWeaponAnimComponent::EnsureInitialized(const TCHAR* Context)
 		bWarnedNotInitialized = true;
 	}
 	return false;
+}
+
+TArray<FString> UWeaponAnimComponent::GetAnimatorNameOptions() const
+{
+	TArray<FString> Options;
+	Options.Reserve(Animators.Num());
+	for (const FWeaponAnimatorEntry& Entry : Animators)
+	{
+		if (!Entry.AnimatorName.IsNone())
+		{
+			Options.Add(Entry.AnimatorName.ToString());
+		}
+	}
+	return Options;
 }
 
 
@@ -288,7 +376,7 @@ TArray<UWeaponAnimatorBase*> UWeaponAnimComponent::FindAnimatorsByClass(TSubclas
 		return Result;
 	}
 
-	ForEachAnimator(RuntimePoses, [&Result, QueryClass](UWeaponAnimatorBase& Animator)
+	ForEachAnimator(RuntimeAnimators, [&Result, QueryClass](UWeaponAnimatorBase& Animator)
 	{
 		if (Animator.IsA(QueryClass))
 		{
@@ -312,33 +400,23 @@ int32 UWeaponAnimComponent::FindPoseIndex(FName PoseName) const
 
 FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex, FVector& OutAnchorDisplacement)
 {
-	// The chain is built from the outside in: the first animator in the array is the outermost
-	// (final parent) transform, and every following animator is nested inside it.
+	// Chains one pose from the cached raw transforms (EvaluateAnimators evaluated every animator in
+	// the pool exactly once this frame). This is a pure function: it never calls Evaluate and never
+	// advances animator state, so it may be called 0..N times per frame.
 	//
-	// The anchor state is one global displacement vector D (parent space) for the whole pose, and it
-	// is resolved in two passes over the same cached raw transforms:
+	// The chain is built from the outside in: the first enabled layer is the outermost (final
+	// parent) transform, and every following layer is nested inside it.
 	//
-	//   Pass 1  evaluates every animator exactly once, caches its raw transform and accumulates
-	//           D = sum over the layers whose switch is ON of L_i (the raw local displacement). This
-	//           is a plain sum in the rest frame, so D does not depend on where the ON layers sit
-	//           in the array. The compensation makes every layer's displacement act in that frame
-	//           (see below), which is what makes the sum order independent.
-	//   Pass 2  resolves every pivot against that unified anchor A0 + D:
-	//             Pivot = Outer^-1(Anchors[Name] + D) - L  ->  L' = L + P - Q*P
-	//           Every layer, whether its switch is ON or OFF, rotates about the same anchor
-	//           (A0 + D). An OFF layer's own displacement simply does not enter D, so it does not
-	//           move the anchor for anybody - it does not mean the layer ignores the anchor
-	//           displacement produced by the ON layers.
-	//
-	// With every layer using the same anchor the chain collapses to
-	//     F(p) = Q_total * (p + L_OFF_total - A0) + A0 + D
-	// so displacements commute and the only remaining order dependence is the rotation product
-	// (chain composition itself is not commutative). This layer transform is translate-then-rotate
-	// about the parent-space anchor, and neither rotation nor the switch compensates displacement:
-	// an offset still moves the weapon.
+	// Pass 1 accumulates the unified global anchor displacement D of the pose:
+	//   D = sum over enabled layers whose bAnchorDisplacement switch is ON of L_i (raw displacement).
+	// It is a plain sum in the rest frame, so D does not depend on layer order, and it needs no
+	// anchor lookup (never gated on one).
+	// Pass 2 resolves every enabled layer's pivot against that same A0 + D:
+	//   Pivot = Outer^-1(Anchors[Name] + D) - L  ->  L' = L + P - Q*P
+	// Every layer (switch ON or OFF) rotates about the same parent-space anchor A0 + D; a disabled
+	// layer is an identity layer (skipped in both passes).
 	FVector AnchorDisplacement = FVector::ZeroVector;
 	OutAnchorDisplacement = FVector::ZeroVector;
-
 	FTransform Outer = FTransform::Identity;
 
 	if (!RuntimePoses.IsValidIndex(PoseIndex))
@@ -346,56 +424,38 @@ FTransform UWeaponAnimComponent::EvaluatePose(int32 PoseIndex, FVector& OutAncho
 		return Outer;
 	}
 
-	const TArray<TObjectPtr<UWeaponAnimatorBase>>& Animators = RuntimePoses[PoseIndex].Animators;
+	const TArray<FWeaponRuntimeLayer>& Layers = RuntimePoses[PoseIndex].Layers;
 
-	// Per-pose, per-frame scratch of the component: the raw transform of every layer of the pose
-	// being evaluated. Reused across poses and frames, never cached on an animator.
-	RawTransformScratch.SetNum(Animators.Num());
-
-	// Pass 1: evaluate once and cache the raw transform. The unified D is the plain sum of the raw
-	// displacements of the layers whose switch is ON. It is a sum in the rest frame, so it does not
-	// depend on the array order and needs no rotation prefix. No anchor lookup happens here, so the
-	// accumulation is never gated on one.
-	for (int32 Index = 0; Index < Animators.Num(); ++Index)
+	// Pass 1: accumulate D from the cached raw transforms (no anchor lookup)
+	for (const FWeaponRuntimeLayer& Layer : Layers)
 	{
-		UWeaponAnimatorBase* Animator = Animators[Index];
-		if (!Animator)
+		if (!Layer.bEnabled || !RawTransforms.IsValidIndex(Layer.PoolIndex))
 		{
-			RawTransformScratch[Index] = FTransform::Identity;
 			continue;
 		}
 
-		// The animator produces its own local transform only; the pivot is applied in pass 2.
-		const FTransform Raw = Animator->Evaluate(EvalSpec);
-		RawTransformScratch[Index] = Raw;
-
-		// The switch decides whether this layer's displacement moves the global anchor. A layer
-		// without a usable anchor still moves the weapon as a whole, and a muted layer returns
-		// identity (L = 0), so its contribution is zero without a special branch.
-		if (Animator->GetAnchorDisplacement())
+		// A layer with the switch ON adds its raw displacement to D (all anchors translate
+		// together). A layer without a usable anchor still moves the weapon as a whole, and a
+		// muted animator returns identity (L = 0), so its contribution is zero automatically.
+		if (Layer.bAnchorDisplacement)
 		{
-			AnchorDisplacement += Raw.GetLocation();
+			AnchorDisplacement += RawTransforms[Layer.PoolIndex].GetLocation();
 		}
 	}
 
-	// Pass 2: resolve every pivot against the unified anchor A0 + D and chain the transforms. The
-	// cached raw transforms are reused; Evaluate is never called twice per frame. The pivot formula
-	// is the same for every layer: translate by L, then rotate about the parent-space anchor (the
-	// anchor is pulled back through the outer chain and the layer's own displacement is subtracted).
-	// A layer without a usable anchor has no pivot and rotates about its own origin.
-	for (int32 Index = 0; Index < Animators.Num(); ++Index)
+	// Pass 2: resolve every pivot against the unified anchor A0 + D and chain the transforms.
+	for (const FWeaponRuntimeLayer& Layer : Layers)
 	{
-		UWeaponAnimatorBase* Animator = Animators[Index];
-		if (!Animator)
+		if (!Layer.bEnabled || !RawTransforms.IsValidIndex(Layer.PoolIndex))
 		{
 			continue;
 		}
 
-		const FTransform& Raw = RawTransformScratch[Index];
+		const FTransform& Raw = RawTransforms[Layer.PoolIndex];
 
 		FVector Pivot = FVector::ZeroVector;
 		FVector AnchorBase = FVector::ZeroVector;
-		if (TryGetAnchor(Animator->GetAnchorName(), AnchorBase))
+		if (TryGetAnchor(Layer.AnchorName, AnchorBase))
 		{
 			Pivot = Outer.InverseTransformPosition(AnchorBase + AnchorDisplacement) - Raw.GetLocation();
 		}
@@ -428,15 +488,17 @@ bool UWeaponAnimComponent::TryGetAnchor(FName AnchorName, FVector& OutPosition) 
 	return true;
 }
 
-void UWeaponAnimComponent::EvaluateAllPoses()
+void UWeaponAnimComponent::EvaluateAnimators()
 {
-	// RuntimePoses and PoseOutputs are always sized together in BuildRuntimeAnimators; iterating
-	// the outputs keeps the indexing in bounds even if that ever drifts
 	EvalSpec.AnimComponent = this;
 
-	for (int32 PoseIndex = 0; PoseIndex < PoseOutputs.Num(); ++PoseIndex)
+	// Every animator in the pool is evaluated exactly once per frame, independent of poses and
+	// anchors. Evaluating twice advances stateful animators at double speed.
+	RawTransforms.SetNum(RuntimeAnimators.Num());
+	for (int32 PoolIndex = 0; PoolIndex < RuntimeAnimators.Num(); ++PoolIndex)
 	{
-		PoseOutputs[PoseIndex] = EvaluatePose(PoseIndex, PoseAnchorDisplacements[PoseIndex]);
+		UWeaponAnimatorBase* Animator = RuntimeAnimators[PoolIndex];
+		RawTransforms[PoolIndex] = Animator ? Animator->Evaluate(EvalSpec) : FTransform::Identity;
 	}
 }
 
@@ -461,11 +523,14 @@ void UWeaponAnimComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 
 	CollectInput(DeltaTime);
 
-	// 1. Evaluate every pose exactly once per frame. Keeping all of them warm means switching
-	//    poses never pops and that events reach animators which actually integrate them; a pose
-	//    evaluated only while it is blended would freeze its recoil / bob state and then replay
-	//    a stale kick the moment it becomes active again.
-	EvaluateAllPoses();
+	// 1. Evaluate every animator in the pool exactly once per frame (independent of poses), then
+	//    chain the target pose from the cached raw transforms. Keeping every animator warm means
+	//    switching poses never pops and events reach animators which actually integrate them.
+	EvaluateAnimators();
+	if (RuntimePoses.IsValidIndex(TargetPoseIndex))
+	{
+		PoseOutputs[TargetPoseIndex] = EvaluatePose(TargetPoseIndex, PoseAnchorDisplacements[TargetPoseIndex]);
+	}
 
 	// 2. Advance the transition
 	if (bIsTransitioning)
@@ -536,13 +601,14 @@ void UWeaponAnimComponent::LoadAnimDefinition()
 	// runtime retune) does not silently drop the player back to pose 0
 	const FName PreviousPoseName = Poses.IsValidIndex(ActivePoseIndex) ? Poses[ActivePoseIndex].PoseName : NAME_None;
 
-	// The asset is a pure data template: poses and anchors are plain structs / a plain map, so
-	// this is a value copy (the TInstancedStruct entries copy their params struct). No UObject
-	// deep copy is involved.
+	// The asset is a pure data template: the pool, poses and anchors are plain structs / a plain
+	// map, so this is a value copy (the TInstancedStruct entries copy their params struct). No
+	// UObject deep copy is involved.
 	if (AnimDefinition)
 	{
+		Animators = AnimDefinition->Animators;
 		Poses = AnimDefinition->Poses;
-		// The anchor table is part of the asset as well: the poses only reference anchors by
+		// The anchor table is part of the asset as well: the pose layers only reference anchors by
 		// name, so the coordinates have to travel with them
 		Anchors = AnimDefinition->Anchors;
 	}
@@ -565,7 +631,7 @@ void UWeaponAnimComponent::LoadAnimDefinition()
 
 void UWeaponAnimComponent::ResetAnimatorStates()
 {
-	ForEachAnimator(RuntimePoses, [](UWeaponAnimatorBase& Animator)
+	ForEachAnimator(RuntimeAnimators, [](UWeaponAnimatorBase& Animator)
 	{
 		Animator.ResetState();
 	});
