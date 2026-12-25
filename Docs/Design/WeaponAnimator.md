@@ -257,6 +257,7 @@ Component.Tick
 | `FWeaponFixedDeltaParams` | `UWeaponAnimator_FixedDelta` | `FTransform Delta`（基座 / 固定偏移） |
 | `FWeaponBobParams` | `UWeaponAnimator_Bob` | `IdleProfile` / `MoveProfile`（`FWeaponBobStruct`） + 三个速率；相位由 `DeltaTime` **积分** |
 | `FWeaponSwayParams` | `UWeaponAnimator_Sway` | `FWeaponSwayStruct Sway`（Pitch / Yaw / Roll 每条轴一个 `FWeaponSwayAxis`：`Multiplier` / `Max` + `Input` / `Output` 枚举）+ `SwayDrive`（值驱动器参数） |
+| `FWeaponControlPitchOffsetParams` | `UWeaponAnimator_ControlPitchOffset` | `PositiveOffset` / `NegativeOffset`（按平滑后的 Pitch 符号选择）+ `PitchAlphaCurve`（一维曲线，按平滑后的 Pitch 采样，负值直接采样曲线负值区）+ `PitchDrive`（Pitch 平滑驱动器）；输出 `Lerp(0, Offset, Alpha)` 的位移 |
 | `FWeaponFireKickParams` | `UWeaponFireAnimator_Kick` | `FWeaponFireKickStruct Kick`（6 个自由度各一个 `FWeaponKickAxisSampler`，见下节“Kick 轴采样器”）+ `KickAnimTime` + `KickCurveTable`（6 自由度曲线表，见下节“曲线采样”）；**单次开火**的 kick |
 | `FWeaponFireGradualParams` | `UWeaponFireAnimator_Gradual` | `FWeaponFireGradualStruct Gradual` + `AccumulateTime`；**持续开火**时逐渐位移 / 旋转，不接曲线 |
 | `FWeaponJumpOffsetParams` | `UWeaponJumpAnimator_Offset` | 7 个跳跃参数 |
@@ -794,6 +795,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | 字段 | 说明 |
 | --- | --- |
 | DeltaTime | 帧间隔 |
+| ControlRotation | 当前 Aim 绝对朝向（有 Controller 时为 ControlRotation，否则为 Actor 朝向） |
 | ControlRotationDelta | Aim 朝向的变化量，**角速度**（度/秒）= 每帧朝向差 / `DeltaTime` |
 | InputVector | 移动意图，**aim 空间**：X = 前、Y = 右、Z = 上，幅度 ≤ 1 |
 | AnimComponent | 求值所属组件。**不再用于解析锚点**（组件自己解析各层支点）；保留给需要回指 Owner 的 Animator |
@@ -807,8 +809,6 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 > 没有参考帧率常量：`FWeaponSwayAxis::Multiplier` 的含义因此从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`（Yaw 轴为 `-5 / 60`，保持武器滞后于转向的旧符号）。`FWeaponSwayAxis::Max` 是输出角度上限，不变。
 
 **`InputVector` 的坐标系**：CMC 的 `GetLastInputVector()` 返回的是**世界空间**向量（引擎注释明确写了 "in world space"），而 `MovementOffset` 把 `X` 当前、`Y` 当右使用。组件用 aim yaw 做 `UnrotateVector` 转换；直接把世界空间向量喂给 animator 的话，只有角色面朝世界 +X 时才正确，面朝 +Y 时武器会往侧面甩。`InputVector.Z` 对 CMC 恒为 0，所以 `MovementOffsetMax.Z` 是死参数。
-
-`ControlRotation`（绝对朝向）字段已移除：没有任何 Animator 消费它。
 
 **Aim 朝向的来源**是 `APawn::GetBaseAimRotation()`（有 Controller 时等于 `Controller->GetControlRotation()`，否则是 Actor 朝向），因此 AI / 模拟端也能拿到值：组件不再依赖 `Cast<APlayerController>` 成功。
 

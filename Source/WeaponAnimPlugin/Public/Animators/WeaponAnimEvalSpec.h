@@ -28,6 +28,10 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimEvalSpec
 	UPROPERTY(BlueprintReadWrite, Category = "AnimEval")
 	float DeltaTime = 0.f;
 
+	/** Absolute aim rotation for this frame (controller rotation for a controlled pawn) */
+	UPROPERTY(BlueprintReadWrite, Category = "AnimEval")
+	FRotator ControlRotation = FRotator::ZeroRotator;
+
 	/**
 	 * Aim rotation change since the previous frame, as an angular velocity (degrees per second).
 	 *

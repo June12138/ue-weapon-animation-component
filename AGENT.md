@@ -72,6 +72,7 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
 | `MovementOffset` | `Spec.InputVector` |
 | `Proximity` | externally set target distance (`SetProximityDistance` on each instance returned by `UWeaponAnimComponent::FindAnimatorsByClass`), smoothed by `FWeaponValueDriver` (`DistanceDrive`), normalized by `MaxDistance`, sampled through `SampleCurveTransform(..., bTimeIsNormalized = true, bValueIsNormalized = false)` (rows `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`, curve values are absolute cm / degrees; horizontal axis is normalized distance) |
 | `BSSpringDamperHandlagging` | `Spec.ControlRotationDelta` through a per-axis filter replicating `UBlendSpace`'s SpringDamper branch (`FMath::SpringDamperSmoothing`); each channel outputs direct `Location` / `Rotation` offsets |
+| `ControlPitchOffset` | `Spec.ControlRotation.Pitch` smoothed through `FWeaponValueDriver` (`PitchDrive`); selects `PositiveOffset` (>= 0) or `NegativeOffset` (< 0) and outputs `Lerp(ZeroVector, SelectedOffset, PitchAlphaCurve.Eval(CurrentPitch))` as a location offset |
 
 Config structs live in the header of the animator that uses them (no separate `*Struct.h` / `*Struct.cpp` pairs, no extra translation units). Only add a struct file when it is genuinely shared by several animators.
 

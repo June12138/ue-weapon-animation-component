@@ -238,6 +238,7 @@ void UWeaponAnimComponent::CollectInput(float DeltaTime)
 	// Zero everything first: an owner without a controller, or one that is not a Character, must
 	// not keep the previous frame's values
 	EvalSpec.InputVector = FVector::ZeroVector;
+	EvalSpec.ControlRotation = FRotator::ZeroRotator;
 	EvalSpec.ControlRotationDelta = FRotator::ZeroRotator;
 
 	APawn* OwnerPawn = Cast<APawn>(GetOwner());
@@ -249,6 +250,7 @@ void UWeaponAnimComponent::CollectInput(float DeltaTime)
 	// GetBaseAimRotation() is the controller rotation for a controlled pawn and the actor
 	// rotation otherwise, so this works for AI and simulated pawns too
 	const FRotator AimRotation = OwnerPawn ? OwnerPawn->GetBaseAimRotation() : FRotator::ZeroRotator;
+	EvalSpec.ControlRotation = AimRotation;
 
 	if (OwnerPawn)
 	{
