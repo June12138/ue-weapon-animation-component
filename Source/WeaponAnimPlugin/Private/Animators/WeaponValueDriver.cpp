@@ -3,6 +3,89 @@
 
 #include "Animators/WeaponValueDriver.h"
 
+namespace
+{
+	/**
+	 * Scalar spring matching UBlendSpace's FFIRFilterTimeBased SpringDamper branch.
+	 *
+	 * SmoothingTime is divided by e before it reaches the spring, the first positive update
+	 * snaps the value to the target, and Min/Max clamp (or wrap), MaxSpeed limiting and the
+	 * outward-velocity reset on saturation follow the BlendSpace implementation.
+	 */
+	float DriveSpring(FWeaponDriveChannel& Channel, float Target, float DeltaTime,
+	                  const FWeaponDriveSpringParams& SpringParams)
+	{
+		const float SmoothingTime = SpringParams.SmoothingTime;
+
+		// FFIRFilterTimeBased: WindowDuration <= 0 outputs the input unchanged.
+		if (SmoothingTime <= 0.f)
+		{
+			Channel.Value = Target;
+			Channel.Velocity = 0.f;
+			Channel.bSpringInitialized = true;
+			return Channel.Value;
+		}
+
+		// BlendSpace wraps the current value before the delta check, but only once initialized.
+		const float Range = SpringParams.Max - SpringParams.Min;
+		if (SpringParams.bWrapInput && Range > 0.f && Channel.bSpringInitialized)
+		{
+			const float HalfRange = Range * 0.5f;
+			Channel.Value = FMath::Wrap(Channel.Value, Target - HalfRange, Target + HalfRange);
+		}
+
+		// DeltaTime <= small returns the previous output.
+		if (!(DeltaTime > UE_KINDA_SMALL_NUMBER))
+		{
+			return Channel.Value;
+		}
+
+		if (!Channel.bSpringInitialized)
+		{
+			// FilterData[0] starts at the first input, FilterData[1] (velocity) at zero.
+			Channel.Value = Target;
+			Channel.Velocity = 0.f;
+			Channel.bSpringInitialized = true;
+		}
+
+		const float OrigValue = Channel.Value;
+		FMath::SpringDamperSmoothing(Channel.Value, Channel.Velocity, Target, 0.f, DeltaTime,
+		                             SmoothingTime / UE_EULERS_NUMBER, SpringParams.DampingRatio);
+
+		if (SpringParams.MaxSpeed > 0.f)
+		{
+			Channel.Value = FMath::Clamp(
+				Channel.Value,
+				OrigValue - SpringParams.MaxSpeed * DeltaTime,
+				OrigValue + SpringParams.MaxSpeed * DeltaTime);
+			Channel.Velocity = FMath::Clamp(Channel.Velocity, -SpringParams.MaxSpeed, SpringParams.MaxSpeed);
+		}
+
+		// BlendSpace clamps the spring output unless the axis wraps its input.
+		if (!SpringParams.bWrapInput)
+		{
+			if (Channel.Value > SpringParams.Max)
+			{
+				Channel.Value = SpringParams.Max;
+				if (Channel.Velocity > 0.f)
+				{
+					Channel.Velocity = 0.f;
+				}
+			}
+			if (Channel.Value < SpringParams.Min)
+			{
+				Channel.Value = SpringParams.Min;
+				if (Channel.Velocity < 0.f)
+				{
+					Channel.Velocity = 0.f;
+				}
+			}
+		}
+
+		return Channel.Value;
+	}
+}
+
 float FWeaponValueDriver::ComputeLegacyAlpha(float DeltaTime, float Rate)
 {
 	const float Alpha = FMath::Clamp(DeltaTime * Rate, 0.f, 1.f);
@@ -21,6 +104,7 @@ float FWeaponValueDriver::Drive(FWeaponDriveChannel& Channel, float Target, floa
 
 		Channel.Velocity = 0.f;
 		Channel.Value = FMath::Lerp(Channel.Value, Target, Alpha);
+		Channel.bSpringInitialized = true;
 		return Channel.Value;
 	}
 
@@ -30,6 +114,7 @@ float FWeaponValueDriver::Drive(FWeaponDriveChannel& Channel, float Target, floa
 
 		Channel.Velocity = 0.f;
 		Channel.Value = FMath::FInterpTo(Channel.Value, Target, DeltaTime, InterpParams->Rate);
+		Channel.bSpringInitialized = true;
 		return Channel.Value;
 	}
 
@@ -37,9 +122,7 @@ float FWeaponValueDriver::Drive(FWeaponDriveChannel& Channel, float Target, floa
 	{
 		const FWeaponDriveSpringParams* SpringParams = Params.GetPtr<FWeaponDriveSpringParams>();
 
-		FMath::SpringDamperSmoothing(Channel.Value, Channel.Velocity, Target, 0.f, DeltaTime,
-		                             SpringParams->SmoothingTime, SpringParams->DampingRatio);
-		return Channel.Value;
+		return DriveSpring(Channel, Target, DeltaTime, *SpringParams);
 	}
 
 	// Empty or unknown params: the value stays where it is
@@ -132,6 +215,7 @@ void FWeaponValueDriver::SetChannels(FWeaponDriveChannel (&Channels)[3], const F
 	for (FWeaponDriveChannel& Channel : Channels)
 	{
 		Channel.Velocity = 0.f;
+		Channel.bSpringInitialized = true;
 	}
 }
 
@@ -144,6 +228,7 @@ void FWeaponValueDriver::SetChannels(FWeaponDriveChannel (&Channels)[3], const F
 	for (FWeaponDriveChannel& Channel : Channels)
 	{
 		Channel.Velocity = 0.f;
+		Channel.bSpringInitialized = true;
 	}
 }
 

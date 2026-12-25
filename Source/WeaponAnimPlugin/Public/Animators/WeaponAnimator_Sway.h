@@ -7,30 +7,72 @@
 #include "WeaponAnimatorBase.h"
 #include "WeaponAnimator_Sway.generated.h"
 
-/** Sway parameters (ported from the legacy single-component implementation) */
+/** Which aim angular velocity drives a sway axis channel */
+UENUM(BlueprintType)
+enum class EWeaponSwayInput : uint8
+{
+	Pitch,
+	Yaw,
+	Roll,
+};
+
+/** Which rotation axis a sway channel writes its angle into */
+UENUM(BlueprintType)
+enum class EWeaponSwayOutput : uint8
+{
+	Pitch,
+	Yaw,
+	Roll,
+};
+
+/** One rotation axis channel of the sway profile */
 USTRUCT(BlueprintType)
-struct WEAPONANIMPLUGIN_API FWeaponSwayStruct
+struct WEAPONANIMPLUGIN_API FWeaponSwayAxis
 {
 	GENERATED_BODY()
 
 	/**
 	 * Degrees of sway per degree per second of aim rotation. The old component fed raw per-frame
-	 * degrees and used 5 here, so the ported value is 5 per 60 Hz frame.
+	 * degrees and used 5 here, so the ported value is 5 per 60 Hz frame. A negative value flips
+	 * the response direction.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
-	float SwayYawMultiplier = 5.f / 60.f;
+	float Multiplier = 5.f / 60.f;
 
-	/** See SwayYawMultiplier */
+	/** Output angle limit (degrees), split symmetrically around zero */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
-	float SwayYawMax = 15.f;
+	float Max = 15.f;
 
-	/** See SwayYawMultiplier */
+	/** Which ControlRotationDelta component drives this channel */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
-	float SwayPitchMultiplier = 5.f / 60.f;
+	EWeaponSwayInput Input = EWeaponSwayInput::Pitch;
 
-	/** See SwayYawMultiplier */
+	/** Which rotation axis this channel's angle is written to */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
-	float SwayPitchMax = 15.f;
+	EWeaponSwayOutput Output = EWeaponSwayOutput::Pitch;
+};
+
+/** Sway parameters: one channel per rotation axis */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponSwayStruct
+{
+	GENERATED_BODY()
+
+	FWeaponSwayStruct();
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
+	FWeaponSwayAxis Pitch;
+
+	/** Defaults to a negative multiplier so the weapon trails the turn */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
+	FWeaponSwayAxis Yaw;
+
+	/** Optional third channel; Multiplier is 0 by default (disabled) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
+	FWeaponSwayAxis Roll;
+
+	/** 0 = Pitch, 1 = Yaw, 2 = Roll */
+	const FWeaponSwayAxis& GetAxis(int32 Index) const;
 };
 
 /** Sway animator params: the sway profile plus how the sway follows the aim input */
@@ -58,6 +100,7 @@ struct WEAPONANIMPLUGIN_API FWeaponSwayParams : public FWeaponAnimatorParamsBase
  * Weapon sway: rotates against the aim rotation delta, clamped by the profile and
  * smoothed by the value driver.
  *
+ * Each profile channel selects its ControlRotationDelta input and its output rotation axis.
  * Spec.ControlRotationDelta is an angular velocity (degrees per second), so the amplitude does
  * not change with the real frame rate.
  *

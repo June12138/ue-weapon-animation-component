@@ -256,7 +256,7 @@ Component.Tick
 | --- | --- | --- |
 | `FWeaponFixedDeltaParams` | `UWeaponAnimator_FixedDelta` | `FTransform Delta`（基座 / 固定偏移） |
 | `FWeaponBobParams` | `UWeaponAnimator_Bob` | `IdleProfile` / `MoveProfile`（`FWeaponBobStruct`） + 三个速率；相位由 `DeltaTime` **积分** |
-| `FWeaponSwayParams` | `UWeaponAnimator_Sway` | `FWeaponSwayStruct Sway` + `SwayDrive`（值驱动器参数） |
+| `FWeaponSwayParams` | `UWeaponAnimator_Sway` | `FWeaponSwayStruct Sway`（Pitch / Yaw / Roll 每条轴一个 `FWeaponSwayAxis`：`Multiplier` / `Max` + `Input` / `Output` 枚举）+ `SwayDrive`（值驱动器参数） |
 | `FWeaponFireKickParams` | `UWeaponFireAnimator_Kick` | `FWeaponFireKickStruct Kick`（6 个自由度各一个 `FWeaponKickAxisSampler`，见下节“Kick 轴采样器”）+ `KickAnimTime` + `KickCurveTable`（6 自由度曲线表，见下节“曲线采样”）；**单次开火**的 kick |
 | `FWeaponFireGradualParams` | `UWeaponFireAnimator_Gradual` | `FWeaponFireGradualStruct Gradual` + `AccumulateTime`；**持续开火**时逐渐位移 / 旋转，不接曲线 |
 | `FWeaponJumpOffsetParams` | `UWeaponJumpAnimator_Offset` | 7 个跳跃参数 |
@@ -267,7 +267,7 @@ Component.Tick
 
 > **命名准则（类 + struct）**：实现了能力接口 / 有细分的 animator 用 `UWeapon<功能族>Animator_<细分>`（`UWeaponFireAnimator_Kick`、`UWeaponFireAnimator_Gradual`、`UWeaponJumpAnimator_Offset`、`UWeaponTiltAnimator_Roll`），对应配置 struct 为 `FWeapon<功能族><细分>Params` / `FWeapon<功能族><细分>Struct`（`FWeaponFireKickParams` / `FWeaponFireKickStruct`、`FWeaponFireGradualParams` / `FWeaponFireGradualStruct`、`FWeaponJumpOffsetParams`、`FWeaponTiltRollParams`）。不带接口的纯每帧 animator（`Bob` / `Sway` / `MovementOffset` / `FixedDelta`）保持扁平命名不改。裸功能族名（`UWeaponFireAnimator` 等）已被 `WeaponAnimatorInterfaces.h` 的 `UINTERFACE` 类占用，所以细分后缀不能省。
 >
-> 数据块 `FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` **保持为普通聚合 struct**（不继承 params 基类），被 params 嵌套复用。
+> 数据块 `FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` **保持为普通数据 struct**（不继承 params 基类），被 params 嵌套复用；`FWeaponSwayStruct` 的构造函数只负责把 Pitch / Yaw / Roll 通道映射到各自的 `Input` / `Output`（Yaw 默认反向、Roll 默认关闭）。
 >
 > **Kick / Gradual 拆分**：原来一个 `UWeaponAnimator_Recoil` 同时输出「kick + 渐进偏移」（在同一个 Transform 里相加），现在拆成两个独立 animator：Kick 只管单次开火，Gradual 只管持续开火。两者都实现 `IWeaponFireAnimator`，Pose 里同时挂两个即可；**合成方式从「相加」变成「链式相乘」**（顺序有语义，二阶量级，小角度下近似可交换）。
 >
@@ -663,7 +663,7 @@ Rotation = Sample.Rotation      // 曲线值直接是度
 | --- | --- |
 | LegacyEaseOut | `FMath::InterpEaseOut(Current, Target, Clamp(dt * Rate, 0, 1), 2.f)`，与现有 `Lerp(Current, Target, 1 - (1 - a)²)` 等价 |
 | InterpTo | `FMath::FInterpTo` / `VInterpTo` / `RInterpTo` |
-| SpringDamper | `FMath::SpringDamperSmoothing(Value, Velocity, Target, 0, dt, SmoothingTime, DampingRatio)` |
+| SpringDamper | `FMath::SpringDamperSmoothing(Value, Velocity, Target, 0, dt, SmoothingTime / e, DampingRatio)` + BlendSpace 的首次吸附 / Min-Max clamp / wrap / MaxSpeed |
 
 引擎里**没有**“策划可选模式 + 多态参数 + 统一状态”这层封装 —— 这正是 driver 要补的。引擎另有 `SpringMath`（`Core/Public/Math/SpringMath.h`：CriticalSpringDamper / CriticalDecay / VelocitySpringDamper + half-life / strength 参数化）和 Kismet 的 `FloatSpringInterp` / `VectorSpringInterp` / `QuaternionSpringInterp`（状态是 `FFloatSpringState` 等，形状与 `{Value, Velocity}` 不同），v1 都不纳入。
 
@@ -700,13 +700,29 @@ USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParamsBase
 {
     GENERATED_BODY()
-    /** 到达目标的时间（秒） */
+    /** SpringDamper 平滑时间（秒，BlendSpace "Smoothing Time"）；传给弹簧时除以 e；<= 0 直接输出 Target */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-    float SmoothingTime = 0.2f;
+    float SmoothingTime = 0.5f;
 
-    /** 1 = 临界阻尼，< 1 会过冲 */
+    /** 1 = 临界阻尼，< 1 会过冲；对应 FInterpolationParameter::DampingRatio */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-    float DampingRatio = 0.7f;
+    float DampingRatio = 0.5f;
+
+    /** 输出下限（driver 值单位；默认视为不限幅） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    float Min = -100000.f;
+
+    /** 输出上限（driver 值单位；默认视为不限幅） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    float Max = 100000.f;
+
+    /** 是否按 Min/Max 环绕而非 clamp（FBlendParameter::bWrapInput） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    bool bWrapInput = false;
+
+    /** 每秒最大变化速度（driver 值单位/秒）；0 = 不限速（FInterpolationParameter::MaxSpeed） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    float MaxSpeed = 0.f;
 };
 
 /** 调用方持有的运行时状态，一个自由度一个；一阶模式不读它并把它清零 */
@@ -714,6 +730,8 @@ struct FWeaponDriveChannel
 {
     float Value = 0.f;
     float Velocity = 0.f;
+    /** 弹簧首次有效更新前为 false，首次更新直接吸附到 Target（BlendSpace 行为） */
+    bool bSpringInitialized = false;
 };
 
 struct WEAPONANIMPLUGIN_API FWeaponValueDriver
@@ -750,14 +768,14 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | LegacyEaseOut | alpha = 0 ⇒ Current | 正常 Lerp | ⇒ Current | 逐分量 Lerp，不 normalize |
 | InterpTo（float / vector） | `Dist * Clamp(dt * Rate, 0, 1) = 0` ⇒ Current | 跳 **Target** | 跳 **Target** | — |
 | InterpTo（rotator） | 显式 `dt == 0` ⇒ **Current** | `Current == Target` ⇒ Current；delta 近似 0 ⇒ Target | 跳 Target | delta `GetNormalized()`、结果 `GetNormalized()` |
-| SpringDamper | 内部 `dt <= 0` 直接 return（值与速度都不变） | 照常积分 | — | 按三个标量通道处理 |
+| SpringDamper | `dt <= small` 返回上次 Value（值与速度都不变） | 照常积分 | — | 按三个标量通道处理；首次有效更新直接吸附到 Target |
 
 > LegacyEaseOut **实现为显式 `1 - Square(1 - Alpha)`**（不是 `FMath::InterpEaseOut`，后者内部走 `Pow(1 - Alpha, 2)`，不保证与 `Square` 逐位一致）；行为优先于“用现成 API”，公式由 `FWeaponValueDriver::ComputeLegacyAlpha` 独占。
 
 ## 不纳入范围
 
 - **Handlagging / BSSpringDamper**：它们是二阶滤波器，职责是逐位复刻引擎 / BS 资产行为（`FloatSpringInterp` 的 stiffness / damping / mass / clamp / initialize-from-target、release 进度在两套参数间插值、固定 1/120 s 子步、`SpringDamperSmoothing` + MaxSpeed / Min-Max / wrap）。包进 driver 要么丢保真度，要么把 driver 变成物理库。
-- **clamp / wrap / MaxSpeed / 首次初始化**：调用方逻辑。
+- **clamp / wrap / MaxSpeed / 首次初始化**：已下沉进 `FWeaponDriveSpringParams` 分支，语义与 BlendSpace `FFIRFilterTimeBased` 的 SpringDamper 分支一致；`Min/Max` 默认给出宽范围（视为不限幅），按使用场景的数值域配置。
 - **Kick 的曲线播放阶段**：形状来自曲线表。
 
 ## 迁移顺序
@@ -786,7 +804,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 
 **`ControlRotationDelta` 的单位**：原始的每帧朝向差会随帧率升高而变小，同样的甩枪速度在 144 Hz 下只有 30 Hz 的 1/5，Sway 幅度会差好几倍。组件在 `CollectInput` 里**除以 `DeltaTime`** 把它换成角速度（度/秒），任意帧率下同一甩枪速度得到同一个值。**animator 里不要再除一次 `DeltaTime`**。
 
-> 没有参考帧率常量：`SwayYawMultiplier` / `SwayPitchMultiplier` 的含义因此从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`。`SwayYawMax` / `SwayPitchMax` 是输出角度上限，不变。
+> 没有参考帧率常量：`FWeaponSwayAxis::Multiplier` 的含义因此从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`（Yaw 轴为 `-5 / 60`，保持武器滞后于转向的旧符号）。`FWeaponSwayAxis::Max` 是输出角度上限，不变。
 
 **`InputVector` 的坐标系**：CMC 的 `GetLastInputVector()` 返回的是**世界空间**向量（引擎注释明确写了 "in world space"），而 `MovementOffset` 把 `X` 当前、`Y` 当右使用。组件用 aim yaw 做 `UnrotateVector` 转换；直接把世界空间向量喂给 animator 的话，只有角色面朝世界 +X 时才正确，面朝 +Y 时武器会往侧面甩。`InputVector.Z` 对 CMC 恒为 0，所以 `MovementOffsetMax.Z` 是死参数。
 

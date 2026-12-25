@@ -40,19 +40,41 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveInterpParams : public FWeaponDriveParams
 	float Rate = 5.f;
 };
 
-/** FMath::SpringDamperSmoothing: second order, integrates the velocity kept in the channel. */
+/**
+ * FMath::SpringDamperSmoothing filter matching UBlendSpace's SpringDamper path.
+ *
+ * The smoothing time is divided by e when it reaches the spring (the BlendSpace convention),
+ * the first positive update snaps to the input, and the output can be clamped/wrapped to
+ * Min/Max and limited by MaxSpeed exactly like FFIRFilterTimeBased.
+ */
 USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParamsBase
 {
 	GENERATED_BODY()
 
-	/** Time to reach the target, in seconds */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-	float SmoothingTime = 0.2f;
+	/** SpringDamper smoothing time in seconds (BlendSpace "Smoothing Time"); <= 0 bypasses the filter */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
+	float SmoothingTime = 0.5f;
 
-	/** 1 = critically damped, below 1 overshoots */
+	/** 1 = critically damped, below 1 overshoots; matches FInterpolationParameter::DampingRatio */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
+	float DampingRatio = 0.5f;
+
+	/** Lower output bound in driver value units; the default is effectively unbounded */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-	float DampingRatio = 0.7f;
+	float Min = -100000.f;
+
+	/** Upper output bound in driver value units; the default is effectively unbounded */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+	float Max = 100000.f;
+
+	/** Wrap the filter state around Min/Max instead of clamping (FBlendParameter::bWrapInput) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+	bool bWrapInput = false;
+
+	/** Maximum speed in value units per second; 0 = unlimited (FInterpolationParameter::MaxSpeed) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
+	float MaxSpeed = 0.f;
 };
 
 /**
@@ -65,6 +87,13 @@ struct FWeaponDriveChannel
 {
 	float Value = 0.f;
 	float Velocity = 0.f;
+
+	/**
+	 * False until the first positive-delta spring update. Unlike the other modes, the spring
+	 * snaps to the target on that first update instead of ramping up from the previous value.
+	 * SetChannels marks it true, because an explicit value is a valid spring starting point.
+	 */
+	bool bSpringInitialized = false;
 };
 
 /**
@@ -75,7 +104,9 @@ struct FWeaponDriveChannel
  *
  *   FWeaponDriveLegacyEaseOutParams -> alpha = 1 - (1 - dt * Rate)^2, then a Lerp
  *   FWeaponDriveInterpParams        -> FMath::FInterpTo / VInterpTo / RInterpTo
- *   FWeaponDriveSpringParams        -> FMath::SpringDamperSmoothing, one scalar channel at a time
+ *   FWeaponDriveSpringParams        -> FMath::SpringDamperSmoothing with BlendSpace semantics
+ *                                      (SmoothingTime / e, first-update snap, Min/Max clamp,
+ *                                      optional wrap and MaxSpeed), one scalar channel at a time
  *
  * Empty or unknown params leave every channel untouched and return the current value.
  */
@@ -98,7 +129,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 	static FRotator Drive(FWeaponDriveChannel (&Channels)[3], const FRotator& Target, float DeltaTime,
 	                      const TInstancedStruct<FWeaponDriveParamsBase>& Params);
 
-	/** Overwrites the channels and clears their velocity (the value did not come from a spring) */
+	/** Overwrites the channels, clears their velocity and marks them as a valid spring start value */
 	static void SetChannels(FWeaponDriveChannel (&Channels)[3], const FVector& Value);
 	static void SetChannels(FWeaponDriveChannel (&Channels)[3], const FRotator& Value);
 

@@ -608,7 +608,7 @@ EvalSpec.ControlRotationDelta = EvalSpec.ControlRotationDelta * (1.f / SafeDelta
 
 没有参考帧率常量。**animator 里不要再除一次 `DeltaTime`**。
 
-代价是输入单位变了：`SwayYawMultiplier` / `SwayPitchMultiplier` 的含义从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`；`SwayYawMax` / `SwayPitchMax` 是输出角度上限，不变。`FMath::Max(DeltaTime, KINDA_SMALL_NUMBER)` 只防除零；单帧朝向突变（传送 / 瞬转）时角速度会很大，由 Sway 自己的 `SwayYawMax` clamp 兜住。
+代价是输入单位变了：`FWeaponSwayAxis::Multiplier` 的含义从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`（Yaw 轴为 `-5 / 60`，保持武器滞后于转向的旧符号）；`FWeaponSwayAxis::Max` 是输出角度上限，不变。`FMath::Max(DeltaTime, KINDA_SMALL_NUMBER)` 只防除零；单帧朝向突变（传送 / 瞬转）时角速度会很大，由 Sway 自己的 `Max` clamp 兜住。
 
 #### `InputVector` 的坐标系
 
@@ -858,7 +858,7 @@ protected:
 
 | API | 位置 | 行为 |
 | --- | --- | --- |
-| `FMath::SpringDamperSmoothing(InOutValue, InOutValueRate, Target, TargetRate, dt, SmoothingTime, DampingRatio)` | `UnrealMathUtility.h`（模板） | `SmoothingTime < UE_SMALL_NUMBER` 时：若 `dt <= 0` 直接 return，否则 `Rate = (Target - Value) / dt`、`Value = Target`；否则转 `FMath::SpringDamper`，后者 `dt <= 0` 直接 return |
+| `FMath::SpringDamperSmoothing(InOutValue, InOutValueRate, Target, TargetRate, dt, SmoothingTime, DampingRatio)` | `UnrealMathUtility.h`（模板） | `SmoothingTime < UE_SMALL_NUMBER` 时：若 `dt <= 0` 直接 return，否则 `Rate = (Target - Value) / dt`、`Value = Target`；否则转 `FMath::SpringDamper`，后者 `dt <= 0` 直接 return。driver 按 BlendSpace 传 `SmoothingTime / e`，并在外围做首次吸附、Min/Max clamp（或 wrap）、饱和清速度、MaxSpeed |
 | `FMath::SpringDamper(..., InUndampedFrequency, InDampingRatio)` | 同上 | `W = Freq * 2π`；`W` 极小 ⇒ 只按速度外推；`DampingRatio` 极小 ⇒ 无阻尼振荡 |
 | `SpringMath` | `Core/Public/Math/SpringMath.h` | `CriticalSpringDamper` / `CriticalDecay` / `VelocitySpringDamper` + half-life / strength 参数化（v1 不纳入） |
 | `UKismetMathLibrary::FloatSpringInterp` / `VectorSpringInterp` / `QuaternionSpringInterp` | `Engine/Classes/Kismet/KismetMathLibrary.h` | 状态是 `FFloatSpringState` / `FVectorSpringState` / `FQuaternionSpringState`（`PrevError` + `PrevVelocity`，形状与 `{Value, Velocity}` 不同），参数是 Stiffness / CriticalDampingFactor / Mass / TargetVelocityAmount / clamp / bInitializeFromTarget（v1 不纳入） |
@@ -871,7 +871,7 @@ protected:
 
 - 照抄 animator 的 **params 半边**：`TInstancedStruct<FWeaponDriveParamsBase>` + 每模式一个 params struct（`FWeaponDriveLegacyEaseOutParams` / `FWeaponDriveInterpParams` / `FWeaponDriveSpringParams`）。基类只做类型约束，不放共享 helper。
 - **不要 UObject 半边**：driver 无状态、不需要虚分发、不需要 GC 保活，所以逻辑是普通 `struct` + `static`（与 `ImplicitConventions`“无状态可复用行为放函数库 / 工具”一致）。
-- **统一入口**：`FWeaponDriveChannel { float Value; float Velocity; }` 由调用方持有（一个自由度一个），所有模式都走 `Drive`；弹簧要的速度就在 channel 里，不存在“配了弹簧但没传速度”的调用形状错误。
+- **统一入口**：`FWeaponDriveChannel { float Value; float Velocity; bool bSpringInitialized; }` 由调用方持有（一个自由度一个），所有模式都走 `Drive`；弹簧要的速度就在 channel 里，不存在“配了弹簧但没传速度”的调用形状错误。
 - **分发按 `Params.GetScriptStruct()` 指针比较**，不另设 Mode 枚举 / 函数指针：
 
 ```cpp
@@ -892,12 +892,12 @@ else { /* 空 / 未知类型：返回 Current，状态不动 */ }
 - **边界必须逐位保留**（见设计文档“边界语义”表）：`dt ≤ 0` 时三种模式都不跳目标（LegacyEaseOut / InterpTo ⇒ Current，SpringDamper ⇒ 值与速度都不变）；`Rate <= 0` 时 InterpTo 跳 **Target**；旋转在 InterpTo 模式下必须走 `RInterpTo`（delta / 结果都 normalize），在 LegacyEaseOut 下是逐分量 Lerp。
 - **LegacyEaseOut 用显式 `1 - Square(1 - Alpha)`**（不用 `FMath::InterpEaseOut` 的 `Pow`），公式由 `FWeaponValueDriver::ComputeLegacyAlpha` 独占，基类 `ComputeInterpAlpha` 转发到它。
 - **空 / 未知 params**（`GetScriptStruct() == nullptr` 或不认识）：返回 Current、状态不动（策划配置错误，不静默降级到别的模式）。
-- **弹簧状态**：一阶模式不读 `Velocity`，并把它清零（避免切回弹簧模式时带着陈旧速度）。
-- **clamp / wrap / MaxSpeed / 首次初始化**：调用方逻辑，不进 driver。
+- **弹簧状态**：一阶模式不读 `Velocity`，并把它清零（避免切回弹簧模式时带着陈旧速度）；同时把 `bSpringInitialized` 置为 true（显式值可作为弹簧起点）。
+- **clamp / wrap / MaxSpeed / 首次初始化**：已并入 `FWeaponDriveSpringParams` 分支，与 BlendSpace `FFIRFilterTimeBased` 的 SpringDamper 分支对齐；`dt <= small` 返回上次 Value，首次有效更新直接吸附 Target，`Min/Max` 默认给出宽范围（视为不限幅）。
 
 ### 4.7.5 不纳入范围
 
-Handlagging / BSSpringDamper（逐位复刻引擎与 BS 资产行为）、Kick 的曲线播放阶段。
+Handlagging / BSSpringDamper 本身仍不进 driver（保留各自的逐轴状态与输出映射），Kick 的曲线播放阶段不进 driver；其中 BSSpringDamper 的 SpringDamper 滤波语义（`SmoothingTime / e`、首次初始化、Min/Max clamp、wrap、MaxSpeed）已下沉到通用 `FWeaponDriveSpringParams` 分支。
 
 ### 4.7.6 迁移顺序与验证
 
@@ -1051,14 +1051,14 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | `UWeaponFireAnimator_Kick` | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7。**已改**：播放改为从开火瞬间的快照混合（`起点 + (目标 − 起点) × 系数`），上一发未恢复的残留不再被覆盖，见 §4.6.4 |
 | `UWeaponFireAnimator_Gradual` | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
 | `UWeaponAnimator_Bob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
-| `UWeaponAnimator_Sway` | `Spec.ControlRotationDelta` | `FWeaponValueDriver` 平滑（`SwayDrive`，默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`）+ 预设 clamp。**已修**：输入是角速度（度/秒），幅度不再随帧率变化 |
+| `UWeaponAnimator_Sway` | `Spec.ControlRotationDelta` | `FWeaponValueDriver` 平滑（`SwayDrive`，默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`）+ 预设 clamp。每条轴一个 `FWeaponSwayAxis`（`Input` 选 `ControlRotationDelta` 分量、`Output` 选写入的旋转轴，累加到目标旋转；Pitch / Yaw / Roll 各一条）。**已修**：输入是角速度（度/秒），幅度不再随帧率变化 |
 | `UWeaponAnimator_MovementOffset` | `Spec.InputVector` | 是否在开镜时淡出由 Pose 决定（换配置或去掉该 Animator），不再内建 ADS 判断。**已修**：组件把世界空间输入转成 aim 空间 |
 | `UWeaponJumpAnimator_Offset` | `IWeaponJumpAnimator`（Start/MidAir/End） | 四态状态机 + 上/下不同插值速率（内部状态，不是配置切换） |
 | `UWeaponTiltAnimator_Roll` | `IWeaponTiltAnimator::OnTiltChanged` | 方向由 gameplay 直接推入，Animator 内不再保留 toggle 逻辑；只输出武器变换（相机侧的事留给相机侧） |
 
 所有 animator 都实现了 `ResetState()`。
 
-**默认值归属**：`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` 的默认值写在**自己的成员初始化器**里（Kick 的 6 个轴采样器默认值也在 `FWeaponFireKickStruct` 的成员初始化器里，采样器自身的默认值只是中性值）；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile`，因为 Idle / Move 本来就不同；Kick / Gradual / Sway 构造函数只设 `AssociatedAnimatorClass`）。之前有过结构体自身默认与 params 构造函数默认值并存的两套真值 —— 已统一。
+**默认值归属**：`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` 的默认值写在**自己的成员初始化器**里（Sway 每轴的 `Multiplier` / `Max` 在 `FWeaponSwayAxis` 的成员初始化器里，`FWeaponSwayStruct` 构造函数只映射各通道的 `Input` / `Output`、Yaw 反向与 Roll 关闭；Kick 的 6 个轴采样器默认值也在 `FWeaponFireKickStruct` 的成员初始化器里，采样器自身的默认值只是中性值）；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile`，因为 Idle / Move 本来就不同；Kick / Gradual / Sway params 构造函数只设 `AssociatedAnimatorClass`）。之前有过结构体自身默认与 params 构造函数默认值并存的两套真值 —— 已统一。
 
 `FWeaponAnimEvalSpec` 刻意保持很小，只有 `Time` / `DeltaTime` / `ControlRotationDelta` / `InputVector` / `AnimComponent`：状态类信息（站姿、开镜、型号预设）归 Pose，派生量（速度比、混合权重）由需要它的 Animator 自己算。
 
@@ -1072,7 +1072,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | 非 Active/Target 的 Pose 不求值 | **已修**：`EvaluateAllPoses()` 全量常驻求值，不再有冻结状态 |
 | 过渡被打断时跳变 | **已修**：Blend 源改为冻结快照 |
 | 输入是世界空间 | **已修**：组件转成 aim 空间 |
-| Sway 幅度随帧率变化 | **已修**：`ControlRotationDelta` 换成角速度（度/秒）；`SwayYawMultiplier` / `SwayPitchMultiplier` 默认值同步改为 `5 / 60` |
+| Sway 幅度随帧率变化 | **已修**：`ControlRotationDelta` 换成角速度（度/秒）；`FWeaponSwayAxis::Multiplier` 默认值同步改为 `5 / 60`（Yaw 轴为 `-5 / 60`） |
 | Bob 相位噪声 | **已修**：相位改为 `DeltaTime` 积分 |
 | Kick 无恢复 / 渐进偏移被曲线 gate | **已修**：见上表；且已拆成 Kick / Gradual 两个 animator |
 | 换枪时丢 Pose 与状态 | **已修**：`LoadAnimDefinition` 按名字保留当前 Pose；需要保留对象只清状态时用 `ResetAnimatorStates()` |

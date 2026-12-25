@@ -45,8 +45,8 @@ void UWeaponAnimator_Proximity::Init(const TInstancedStruct<FWeaponAnimatorParam
 	// Default to no obstacle: the layer stays neutral until gameplay supplies a distance.
 	const float SafeMaxDistance = GetSafeMaxDistance(Params.MaxDistance);
 	TargetDistance = SafeMaxDistance;
+	DistanceChannel = FWeaponDriveChannel();
 	DistanceChannel.Value = SafeMaxDistance;
-	DistanceChannel.Velocity = 0.f;
 }
 
 void UWeaponAnimator_Proximity::SetProximityDistance(float Distance)
@@ -85,6 +85,6 @@ void UWeaponAnimator_Proximity::ResetState()
 	// Back to the neutral state: no obstacle, no retract, no smoothed residual.
 	const float SafeMaxDistance = GetSafeMaxDistance(Params.MaxDistance);
 	TargetDistance = SafeMaxDistance;
+	DistanceChannel = FWeaponDriveChannel();
 	DistanceChannel.Value = SafeMaxDistance;
-	DistanceChannel.Velocity = 0.f;
 }
