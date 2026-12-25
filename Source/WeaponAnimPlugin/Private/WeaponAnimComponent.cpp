@@ -4,6 +4,7 @@
 #include "WeaponAnimComponent.h"
 
 #include "Animators/WeaponAnimatorBase.h"
+#include "Animators/WeaponAnimator_FixedDelta.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
@@ -218,7 +219,10 @@ void UWeaponAnimComponent::BuildRuntimeAnimators()
 			RuntimeLayer.PoolIndex = *FoundIndex;
 			RuntimeLayer.bEnabled = Layer.bEnabled;
 			RuntimeLayer.AnchorName = Layer.AnchorName;
-			RuntimeLayer.bAnchorDisplacement = Layer.bAnchorDisplacement;
+			// FixedDelta is the pose base: its displacement moves the weapon relative to the
+			// anchor, never the anchor itself, so its layer keeps the old false behavior.
+			const bool bIsFixedDelta = RuntimeAnimators[*FoundIndex]->IsA(UWeaponAnimator_FixedDelta::StaticClass());
+			RuntimeLayer.bAnchorDisplacement = bIsFixedDelta ? false : Layer.bAnchorDisplacement;
 			RuntimePoses[PoseIndex].Layers.Add(RuntimeLayer);
 		}
 	}
@@ -317,6 +321,21 @@ TArray<FString> UWeaponAnimComponent::GetAnimatorNameOptions() const
 			Options.Add(Entry.AnimatorName.ToString());
 		}
 	}
+	return Options;
+}
+
+TArray<FString> UWeaponAnimComponent::GetAnchorNameOptions() const
+{
+	TArray<FString> Options;
+	Options.Reserve(Anchors.Num());
+	for (const TPair<FName, FVector>& Anchor : Anchors)
+	{
+		if (!Anchor.Key.IsNone())
+		{
+			Options.Add(Anchor.Key.ToString());
+		}
+	}
+	Options.Sort();
 	return Options;
 }
 

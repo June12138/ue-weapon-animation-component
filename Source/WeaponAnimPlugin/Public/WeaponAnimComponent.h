@@ -27,8 +27,8 @@ struct FWeaponRuntimeLayer
 	/** Anchor name resolved from the layer's AnchorName */
 	FName AnchorName;
 
-	/** Mirrors FWeaponPoseLayer::bAnchorDisplacement */
-	bool bAnchorDisplacement = false;
+	/** Mirrors FWeaponPoseLayer::bAnchorDisplacement (default true; FixedDelta resolves to false) */
+	bool bAnchorDisplacement = true;
 };
 
 /** Runtime layers of one pose, parallel to FWeaponPoseEntry::Layers */
@@ -106,6 +106,10 @@ public:
 	/** Names of the pool entries, for the layer AnimatorName dropdown (meta GetOptions) */
 	UFUNCTION()
 	TArray<FString> GetAnimatorNameOptions() const;
+
+	/** Names of the anchor table entries, for the layer AnchorName dropdown (meta GetOptions) */
+	UFUNCTION()
+	TArray<FString> GetAnchorNameOptions() const;
 
 	// --- pose selection ---
 

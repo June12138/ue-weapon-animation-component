@@ -61,22 +61,26 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseLayer
 	 * layers whose bAnchorDisplacement switch is on). The layer's own switch does not change how it
 	 * reads the anchor - it only decides whether its own displacement is part of D.
 	 */
-	UPROPERTY(EditAnywhere, Category = "Layer")
+	UPROPERTY(EditAnywhere, Category = "Layer", meta = (GetOptions = "GetAnchorNameOptions"))
 	FName AnchorName;
 
 	/**
 	 * Whether this layer's displacement moves the shared global anchor displacement of the pose.
 	 *
-	 * False (default): the layer's displacement does not enter D, so it does not move the anchor for
-	 * any layer. True: the layer's raw displacement is added to the unified D that every layer's
-	 * anchor reads (all anchors translate together). Every layer, ON or OFF, rotates around
+	 * True (default): the layer's raw displacement is added to the unified D that every layer's
+	 * anchor reads (all anchors translate together). False: the layer's displacement does not enter
+	 * D, so it does not move the anchor for any layer. Every layer, ON or OFF, rotates around
 	 * Anchors[Name] + D; the switch only decides whether this layer contributes to D.
+	 *
+	 * FixedDelta is the pose base, so its layers always resolve to false (its Delta displacement
+	 * moves the weapon relative to the anchor, not the anchor itself); the other animators default
+	 * to true.
 	 *
 	 * The update is not gated on a usable AnchorName: a layer without a pivot still moves the
 	 * anchors for the other layers.
 	 */
 	UPROPERTY(EditAnywhere, Category = "Layer")
-	bool bAnchorDisplacement = false;
+	bool bAnchorDisplacement = true;
 };
 
 /**
@@ -149,6 +153,23 @@ public:
 				Options.Add(Entry.AnimatorName.ToString());
 			}
 		}
+		return Options;
+	}
+
+	/** Names of the anchor table entries, for the layer AnchorName dropdown (meta GetOptions) */
+	UFUNCTION()
+	TArray<FString> GetAnchorNameOptions() const
+	{
+		TArray<FString> Options;
+		Options.Reserve(Anchors.Num());
+		for (const TPair<FName, FVector>& Anchor : Anchors)
+		{
+			if (!Anchor.Key.IsNone())
+			{
+				Options.Add(Anchor.Key.ToString());
+			}
+		}
+		Options.Sort();
 		return Options;
 	}
 };
