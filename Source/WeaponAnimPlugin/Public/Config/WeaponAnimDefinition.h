@@ -172,4 +172,20 @@ public:
 		Options.Sort();
 		return Options;
 	}
+
+#if WITH_EDITOR
+	// Editor-only rename sync: when a pool entry or an anchor key is renamed in the details
+	// panel, rewrite the matching layer references (AnimatorName / AnchorName) in Poses.
+	virtual void PostInitProperties() override;
+	virtual void PostLoad() override;
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+
+private:
+	/** Last known names, diffed against the current state after every edit to detect renames */
+	TArray<FName> LastAnimatorNames;
+	TMap<FName, FVector> LastAnchors;
+	bool bHasReferenceSnapshot = false;
+	void SyncReferencesAfterRename();
+#endif
 };

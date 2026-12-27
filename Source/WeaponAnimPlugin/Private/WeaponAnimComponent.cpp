@@ -16,6 +16,10 @@
 #include "DrawDebugHelpers.h"
 #endif
 
+#if WITH_EDITOR
+#include "WeaponAnimReferenceSync.h"
+#endif
+
 DEFINE_LOG_CATEGORY_STATIC(LogWeaponAnimComponent, Log, All);
 
 namespace
@@ -856,5 +860,36 @@ void UWeaponAnimComponent::DrawDebugger()
 		const FString AnchorLabel = Anchor.Key.ToString();
 		DrawDebugString(World, AnchorWorldPosition, AnchorLabel, nullptr, FColor::Yellow, 0.f);
 	}
+}
+#endif
+
+#if WITH_EDITOR
+void UWeaponAnimComponent::PostInitProperties()
+{
+	Super::PostInitProperties();
+	SyncReferencesAfterRename();
+}
+
+void UWeaponAnimComponent::PostLoad()
+{
+	Super::PostLoad();
+	SyncReferencesAfterRename();
+}
+
+void UWeaponAnimComponent::PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeProperty(PropertyChangedEvent);
+	SyncReferencesAfterRename();
+}
+
+void UWeaponAnimComponent::PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent)
+{
+	Super::PostEditChangeChainProperty(PropertyChangedEvent);
+	SyncReferencesAfterRename();
+}
+
+void UWeaponAnimComponent::SyncReferencesAfterRename()
+{
+	WeaponAnimReferenceSync::Sync(Animators, Poses, Anchors, LastAnimatorNames, LastAnchors, bHasReferenceSnapshot);
 }
 #endif

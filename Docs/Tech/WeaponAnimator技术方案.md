@@ -315,7 +315,7 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
 | 每资产生成 `UENUM` | 否掉：动态数据，UENUM 是编译期的 |
 
 > **待实机确认**：`meta=(GetOptions=...)` 能否从「资产里的 struct 数组里的 FName」解析到资产上的函数（5.8），`AnimatorName` 与 `AnchorName` 都要确认。若不行，退化方案是加一个 `IPropertyTypeCustomization`，或只保留加载期校验。
-> **改名断链**：重命名池条目不会自动改引用；加载期 Warning 兜底。真痛了再上 `FGuid` 稳定 ID + 自定义显示，v1 不做。
+> **改名自动同步（编辑器）**：`UWeaponAnimDefinition` / `UWeaponAnimComponent` 在 `PostEditChangeProperty` / `PostEditChangeChainProperty` 里对比上次快照与当前状态（`Private/WeaponAnimReferenceSync.*`），检测到**池条目 `AnimatorName` 重命名**（数组等长、旧名消失、新名此前不存在）或 **`Anchors` 键重命名**（移除 / 新增键数量相等，按不变的 `FVector` 值配对；单个增删直接配对）时，自动改写所有层里匹配的 `AnimatorName` / `AnchorName`。重命名与层编辑分开操作、快照随每次编辑刷新，所以常见的逐个改名都能跟上。无法判定的情况（改名同时增删多项、脚本/代码直接改内存未触发编辑器回调、不同键值同时被改）不自动改，仍靠加载期 Warning 兜底。真痛了再上 `FGuid` 稳定 ID + 自定义显示，v1 不做。
 
 #### 层的语义
 
@@ -1429,7 +1429,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | 换枪丢 Pose / 状态 | 已修 | `LoadAnimDefinition` 按名字保留当前 Pose；`ResetAnimatorStates()` 只清状态 |
 | `BeginPlay` 之前的事件 | 已修 | 事件入口丢弃并 Warning 一次；`IsInitialized()` 可查 |
 | 锚点未命中静默退化 | 已修 | 加载期收集缺失锚点名，去重后统一 Warning |
-| 引用方式（FName 易错 / 改名断链） | **本次改造的已知代价** | 用 `meta=(GetOptions=...)` 下拉 + 加载期校验（未知名字 Warning 并列出池里现有名字）兜底；`GetOptions` 能否从资产内 struct 数组解析**待实机确认**；真痛了再上 `FGuid` 稳定 ID + 自定义显示 |
+| 引用方式（FName 易错 / 改名断链） | **本次改造的已知代价** | 用 `meta=(GetOptions=...)` 下拉 + 加载期校验（未知名字 Warning 并列出池里现有名字）兜底；编辑器内重命名池条目 / `Anchors` 键会通过 `PostEditChangeProperty` / `PostEditChangeChainProperty` + 快照 diff 自动改写层的 `AnimatorName` / `AnchorName`（无法判定的改动仍靠加载期 Warning）；`GetOptions` 能否从资产内 struct 数组解析**待实机确认**；真痛了再上 `FGuid` 稳定 ID + 自定义显示 |
 | 共享条目的状态共享 | **本次改造的语义变化** | 两个 Pose 引用同一条目 ⇒ 同一份状态（相位 / 平滑 / kick 残留），切换 Pose 时该效果连续、不淡入淡出 —— 这是想要的结果；需要两端不同参数时建第二个条目 |
 | 默认值两套真值 | 已修 | profile struct 的成员初始化器是唯一来源 |
 | 公开头导出宏 / 模块依赖可见性 | 已修 | `Public/` 全部类型带 `WEAPONANIMPLUGIN_API`；`CoreUObject` / `Engine` 改 public 依赖，删掉 `Slate` / `SlateCore` |

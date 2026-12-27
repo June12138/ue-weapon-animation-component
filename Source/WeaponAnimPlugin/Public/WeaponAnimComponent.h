@@ -212,6 +212,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim|Debug")
 	void DetachDebugger();
 
+#if WITH_EDITOR
+	// Editor-only rename sync: when an inline pool entry or anchor key is renamed in the details
+	// panel, rewrite the matching layer references (AnimatorName / AnchorName) in Poses.
+	virtual void PostInitProperties() override;
+	virtual void PostLoad() override;
+	virtual void PostEditChangeProperty(FPropertyChangedEvent& PropertyChangedEvent) override;
+	virtual void PostEditChangeChainProperty(FPropertyChangedChainEvent& PropertyChangedEvent) override;
+#endif
+
 private:
 	/** Runtime animators instantiated from the pool, parallel to Animators (same order) */
 	UPROPERTY()
@@ -330,4 +339,13 @@ private:
 	void RebuildAnimatorCaches();
 	/** Empties the event caches; must happen before the animators they point at are released */
 	void ClearAnimatorCaches();
+
+#if WITH_EDITOR
+private:
+	/** Last known inline names, diffed against the current state after every edit to detect renames */
+	TArray<FName> LastAnimatorNames;
+	TMap<FName, FVector> LastAnchors;
+	bool bHasReferenceSnapshot = false;
+	void SyncReferencesAfterRename();
+#endif
 };

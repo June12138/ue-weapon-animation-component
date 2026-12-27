@@ -354,7 +354,7 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
 | 每资产生成 `UENUM` | 否掉：动态数据，UENUM 是编译期的 |
 
 > **待实机确认**：`meta=(GetOptions=...)` 能否从「资产里的 struct 数组里的 FName」解析到资产上的函数（5.8），`AnimatorName` 与 `AnchorName` 都要确认。若不行，退化方案是加一个 `IPropertyTypeCustomization`，或只保留加载期校验（成本几分钟）。
-> **改名断链**：重命名池条目不会自动改引用；加载期 Warning 兜底。真痛了再上 `FGuid` 稳定 ID + 自定义显示，v1 不做。
+> **改名自动同步（编辑器）**：`UWeaponAnimDefinition` / `UWeaponAnimComponent` 在 `PostEditChangeProperty` / `PostEditChangeChainProperty` 里对比上次快照与当前状态，检测到**池条目 `AnimatorName` 重命名**（数组等长、旧名消失、新名此前不存在）或 **`Anchors` 键重命名**（移除 / 新增键数量相等，按不变的 `FVector` 值配对；单个增删直接配对）时，自动改写所有层里匹配的 `AnimatorName` / `AnchorName`。重命名与层编辑分开操作、快照随每次编辑刷新，所以常见的逐个改名都能跟上。无法判定的情况（改名同时增删多项、脚本/代码直接改内存未触发编辑器回调、不同键值同时被改）不自动改，仍靠加载期 Warning 兜底。真痛了再上 `FGuid` 稳定 ID + 自定义显示，v1 不做。
 
 ## 层的语义
 
