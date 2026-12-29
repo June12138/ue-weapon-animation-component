@@ -33,12 +33,13 @@ struct WEAPONANIMPLUGIN_API FWeaponAnimEvalSpec
 	FRotator ControlRotation = FRotator::ZeroRotator;
 
 	/**
-	 * Aim rotation change since the previous frame, as an angular velocity (degrees per second).
+	 * Aim rotation change since the previous frame, in aim-local space, as an angular velocity
+	 * (degrees per second).
 	 *
-	 * A raw per-frame delta shrinks as the frame rate rises, which would make frame-rate
-	 * dependent effects such as sway several times weaker at 144 Hz than at 30 Hz. The component
-	 * divides it by the frame delta here, so animators consume it as-is and must not divide by
-	 * DeltaTime again.
+	 * Built from the quaternion delta between consecutive aim rotations and then divided by the
+	 * frame delta. A raw per-frame delta shrinks as the frame rate rises, which would make
+	 * frame-rate dependent effects such as sway several times weaker at 144 Hz than at 30 Hz.
+	 * Animators consume it as-is and must not divide by DeltaTime again.
 	 */
 	UPROPERTY(BlueprintReadWrite, Category = "AnimEval")
 	FRotator ControlRotationDelta = FRotator::ZeroRotator;

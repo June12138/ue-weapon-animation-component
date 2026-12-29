@@ -785,13 +785,33 @@ class UWeaponFireAnimator_Kick : public UWeaponAnimatorBase, public IWeaponFireA
 | --- | --- | --- |
 | DeltaTime | `float` | 帧间隔 |
 | ControlRotation | `FRotator` | 当前 Aim 绝对朝向（`GetBaseAimRotation()`） |
-| ControlRotationDelta | `FRotator` | Aim 朝向的变化量，**角速度**（度/秒）= 每帧朝向差 / `DeltaTime` |
+| ControlRotationDelta | `FRotator` | Aim 朝向在 **aim 局部空间**的变化量，**角速度**（度/秒）= 每帧四元数局部差 / `DeltaTime` |
 | InputVector | `FVector` | 移动意图，**aim 空间**：X = 前、Y = 右、Z = 上，幅度 ≤ 1 |
 | AnimComponent | `TObjectPtr<UWeaponAnimComponent>` | 求值所属组件。**不用于解析锚点、也不用于反查 Pose**（组件自己在 Pose 级解析各层支点）；保留给需要回指 Owner 的 Animator |
 
 > 不放状态类字段（开镜进度、站姿、速度）：这些要么属于 Pose（通过层引用与层配置表达），要么由 Animator 自己从输入派生。旧版的 `Velocity` / `ADSAlpha` / `bIsAiming` 已移除。
 > 引用类字段（Pawn / CMC 等）不放进 Context，由组件解析成上面这些值。
 > `Time`（共享累计时间）已移除：Bob 改成相位积分后就没有消费者了。相位连续型效果一律自己用 `DeltaTime` 积分相位。
+
+#### `ControlRotationDelta` 的计算方式（四元数局部差）
+
+相邻两帧 Aim 朝向的差用**四元数局部差** `Last^-1 * Current` 计算，再取最短弧（`W < 0` 时四个分量取反，兼容 `q` / `-q` 等价表示与偏航跨 ±180°），最后 `Rotator()` 转成 aim 局部空间的 Pitch / Yaw / Roll，再除以 `DeltaTime`：
+
+```cpp
+const FQuat AimQuat = AimRotation.Quaternion();
+FQuat LocalDelta = FQuat::Identity;
+if (bHasLastControlRotation)
+{
+    LocalDelta = LastControlRotationQuat.Inverse() * AimQuat;
+    if (LocalDelta.W < 0.f)
+    {
+        LocalDelta = FQuat(-LocalDelta.X, -LocalDelta.Y, -LocalDelta.Z, -LocalDelta.W);
+    }
+}
+EvalSpec.ControlRotationDelta = LocalDelta.Rotator() * (1.f / SafeDeltaTime);
+```
+
+不能用 `(AimRotation - LastControlRotation).GetNormalized()` 这种 `FRotator` 分量相减：它把欧拉角差当成局部旋转，俯仰接近 ±90° 时 Yaw / Roll 轴耦合（万向锁），水平转视角仍输出 Yaw 分量，而物理上应转为绕视线方向的 Roll，导致视角到最高 / 最低时 Sway 绕错轴、表现异常。局部四元数差下 Yaw 分量随 `cos(Pitch)` 衰减、Roll 分量随 `sin(Pitch)` 增长；Sway 输出本身作用在 aim 局部空间，所以必须取 `Last^-1 * Current`（局部差）而不是 `Current * Last^-1`（世界差）。注意这是行为变化：默认关闭的 Roll 通道在极限俯仰下不会再被错误地灌入 Yaw 摆动。
 
 #### `ControlRotationDelta` 的帧率归一化
 
@@ -1267,7 +1287,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | `UWeaponFireAnimator_Kick` | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7。**已改**：播放改为从开火瞬间的快照混合（`起点 + (目标 − 起点) × 系数`），上一发未恢复的残留不再被覆盖，见 §4.6.4 |
 | `UWeaponFireAnimator_Gradual` | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
 | `UWeaponAnimator_Bob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
-| `UWeaponAnimator_Sway` | `Spec.ControlRotationDelta` | `FWeaponValueDriver` 平滑（`SwayDrive`，默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`）+ 预设 clamp。每条轴一个 `FWeaponSwayAxis`（`Input` 选 `ControlRotationDelta` 分量、`Output` 选写入的旋转轴，累加到目标旋转；Pitch / Yaw / Roll 各一条）。**已修**：输入是角速度（度/秒），幅度不再随帧率变化。**典型共享条目**：站姿 / 蹲姿引用同一个 `Sway` |
+| `UWeaponAnimator_Sway` | `Spec.ControlRotationDelta` | `FWeaponValueDriver` 平滑（`SwayDrive`，默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`）+ 预设 clamp。每条轴一个 `FWeaponSwayAxis`（`Input` 选 `ControlRotationDelta` 分量、`Output` 选写入的旋转轴，累加到目标旋转；Pitch / Yaw / Roll 各一条）。**已修**：输入是 aim 局部空间四元数差算出的角速度（度/秒，最短弧），幅度不再随帧率变化、俯仰 ±90° 不再绕错轴。**典型共享条目**：站姿 / 蹲姿引用同一个 `Sway` |
 | `UWeaponAnimator_ControlPitchOffset` | `Spec.ControlRotation.Pitch` | 先经 `FWeaponValueDriver`（`PitchDrive`，默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`）把 Pitch 平滑到目标值；按平滑后 Pitch 符号选 `PositiveOffset`（>= 0）或 `NegativeOffset`（< 0），`PitchAlphaCurve` 一维曲线按平滑后 Pitch 采样得到 alpha，输出 `Lerp(0, Offset, Alpha)` 的位移（无旋转） |
 | `UWeaponAnimator_MovementOffset` | `Spec.InputVector` | 是否在开镜时淡出由 Pose 决定（换层配置 / 关掉该层 / 换条目），不再内建 ADS 判断。**已修**：组件把世界空间输入转成 aim 空间 |
 | `UWeaponJumpAnimator_Offset` | `IWeaponJumpAnimator`（Start/MidAir/End） | 四态状态机 + 上/下不同插值速率（内部状态，不是配置切换） |
@@ -1291,6 +1311,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | 过渡被打断时跳变 | **已修**：Blend 源改为冻结快照 |
 | 输入是世界空间 | **已修**：组件转成 aim 空间 |
 | Sway 幅度随帧率变化 | **已修**：`ControlRotationDelta` 换成角速度（度/秒）；`FWeaponSwayAxis::Multiplier` 默认值同步改为 `5 / 60`（Yaw 轴为 `-5 / 60`） |
+| 视角到最高 / 最低（俯仰 ±90°）时 Sway 异常 | **已修**：`ControlRotationDelta` 从 `FRotator` 分量相减改为相邻帧 Aim 朝向的四元数局部差（最短弧），避免万向锁下 Yaw / Roll 轴耦合；Sway 输出所在 aim 局部空间与实际旋转轴一致 |
 | Bob 相位噪声 | **已修**：相位改为 `DeltaTime` 积分 |
 | Kick 无恢复 / 渐进偏移被曲线 gate | **已修**：见上表；且已拆成 Kick / Gradual 两个 animator |
 | 换枪时丢 Pose 与状态 | **已修**：`LoadAnimDefinition` 按名字保留当前 Pose；需要保留对象只清状态时用 `ResetAnimatorStates()` |
@@ -1421,7 +1442,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | 求值次数不变量 | **本次改造后** | 每个 **Animator** 每帧恰好求值一次（`EvaluateAnimators` 单次循环，与 Pose 引用数无关）；**Pose 合成是纯函数，一帧内可链 0..N 次**（当前每帧只链 Target）。改造前的「每个 Pose 每帧恰好一次，否则状态双倍推进」结构性消失 |
 | 休眠状态冻结 | 已修 | 池级全量常驻求值后不存在休眠 Animator；事件广播与状态积分始终同步 |
 | 过渡打断时的跳变 | 已修 | `SetTargetPose` 双冻结 —— `OutputTransform` → `TransitionFromTransform`、`OutputAnchorDisplacement` → `TransitionFromAnchorDisplacement`（alpha 归零），中途再切换时 Transform 与 `D` 都从屏幕当前状态继续 |
-| 输入坐标系 | 已修 | `InputVector` 转 aim 空间；`ControlRotationDelta` 除以 `DeltaTime` 换成角速度 |
+| 输入坐标系 | 已修 | `InputVector` 转 aim 空间；`ControlRotationDelta` 取 aim 局部空间四元数差并除以 `DeltaTime` 换成角速度 |
 | Bob 相位噪声 | 已修 | 相位改为 `DeltaTime` 积分，不再用 `Time × Frequency`；相位归属池条目（共享条目天然同相） |
 | Kick 无恢复 | 已修 | kick 结束后显式恢复曲线残留值（`FWeaponFireKickStruct::RecoverDrive` → `FWeaponValueDriver`，见 §4.7） |
 | 渐进偏移被曲线 gate | 已修 | 改为「每发后累积 `AccumulateTime`」，与 kick 曲线解耦 |

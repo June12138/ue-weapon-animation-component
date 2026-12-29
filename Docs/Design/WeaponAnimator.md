@@ -935,7 +935,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | --- | --- |
 | DeltaTime | 帧间隔 |
 | ControlRotation | 当前 Aim 绝对朝向（有 Controller 时为 ControlRotation，否则为 Actor 朝向） |
-| ControlRotationDelta | Aim 朝向的变化量，**角速度**（度/秒）= 每帧朝向差 / `DeltaTime` |
+| ControlRotationDelta | Aim 朝向在 **aim 局部空间**的变化量，**角速度**（度/秒）= 每帧四元数局部差 / `DeltaTime` |
 | InputVector | 移动意图，**aim 空间**：X = 前、Y = 右、Z = 上，幅度 ≤ 1 |
 | AnimComponent | 求值所属组件。**不用于解析锚点、也不用于反查 Pose**（组件自己在 Pose 级解析各层支点）；保留给需要回指 Owner 的 Animator |
 
@@ -944,6 +944,8 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 **没有共享时钟**：原本有一个 `Time`（共享累计时间）字段，但 Bob 改成相位积分后就没有消费者了，已删除。相位连续型效果一律自己用 `DeltaTime` 积分相位 —— 这也是正确做法（见上面 Bob 那节）。
 
 **`ControlRotationDelta` 的单位**：原始的每帧朝向差会随帧率升高而变小，同样的甩枪速度在 144 Hz 下只有 30 Hz 的 1/5，Sway 幅度会差好几倍。组件在 `CollectInput` 里**除以 `DeltaTime`** 把它换成角速度（度/秒），任意帧率下同一甩枪速度得到同一个值。**animator 里不要再除一次 `DeltaTime`**。
+
+**`ControlRotationDelta` 的计算方式**：取相邻两帧 Aim 朝向的**四元数局部差** `Last^-1 * Current`（而不是 `FRotator` 分量相减），把 `W < 0` 的等价表示翻到最短弧，再 `Rotator()` 转成 aim 局部空间的 Pitch / Yaw / Roll 角速度。原因：欧拉角分量差不是真正的旋转差，俯仰接近 ±90° 时 Yaw / Roll 轴耦合（万向锁），水平转视角在分量差里仍表现为 Yaw，而物理上（以及 Sway 输出所在的 aim 局部空间里）应表现为绕视线方向的 Roll —— 这就是视角转到最高 / 最低时 Sway 甩偏的根因。局部差还会让 Yaw 分量随 `cos(Pitch)` 衰减、Roll 分量随 `sin(Pitch)` 增长；偏航跨 ±180° 时靠最短弧处理不产生整圈跳变。
 
 > 没有参考帧率常量：`FWeaponSwayAxis::Multiplier` 的含义因此从“每帧每度”变成“每秒每度”，默认值相应从 `5` 改成 `5 / 60`（Yaw 轴为 `-5 / 60`，保持武器滞后于转向的旧符号）。`FWeaponSwayAxis::Max` 是输出角度上限，不变。
 
@@ -986,7 +988,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | 数据块改名 | TODO：`FWeapon*Struct` → `FWeapon*Profile`（改名会让旧 BP 资产的序列化数据失配） |
 | 事件族接口划分 | 已定：按能力族拆为 `IWeaponFireAnimator` / `IWeaponJumpAnimator` / `IWeaponTiltAnimator`，纯 native 接口，基类不声明事件 |
 | Animator 具体事件族清单 | 随需求新增接口（新族只动接口 + 组件缓存 + 转发） |
-| 输入坐标系 | 已定：`InputVector` 是 aim 空间（组件做 world → aim 转换）；`ControlRotationDelta` 是角速度（度/秒，组件除以 `DeltaTime`） |
+| 输入坐标系 | 已定：`InputVector` 是 aim 空间（组件做 world → aim 转换）；`ControlRotationDelta` 是 aim 局部空间的角速度（度/秒，组件用相邻帧四元数局部差 / `DeltaTime`，走最短弧） |
 | Bob 相位 | 已修：改为 `DeltaTime` 积分；放弃「跨 Pose 相位同步」（不同频率本来不可能同相；共享条目时相位天然共享） |
 | 默认值归属 | 已定：profile struct 的成员初始化器是唯一来源，params 构造函数只覆盖按 profile 不同的字段 |
 | 曲线方案 | **已实现**。用 `UCurveTable` 承载 6 条曲线，行名固定为 `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`（一张表 = 一个效果）；`SampleCurveTransform` 的两个轴标志独立：`bTimeIsNormalized` 控制横轴是否 clamp 到 [0,1]，`bValueIsNormalized` 控制纵轴是形状系数（默认，Kick）还是绝对输出（`false`，Proximity）；读表与采样函数放在 `UWeaponAnimatorBase`。详见“曲线采样”一节 |

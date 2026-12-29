@@ -365,10 +365,25 @@ void UWeaponAnimComponent::CollectInput(float DeltaTime)
 
 	if (OwnerPawn)
 	{
-		EvalSpec.ControlRotationDelta = bHasLastControlRotation
-			? (AimRotation - LastControlRotation).GetNormalized()
-			: FRotator::ZeroRotator;
-		LastControlRotation = AimRotation;
+		// Use the aim-local quaternion delta instead of subtracting Euler components: a
+		// component-wise rotator difference is not a real rotational delta and its yaw / roll
+		// axes couple near pitch +/-90 (gimbal lock), which made sway swing around the wrong
+		// axis at the top / bottom of the view range. The local delta (Last^-1 * Current) is
+		// expressed in aim space, matching the space the sway output is applied in.
+		const FQuat AimQuat = AimRotation.Quaternion();
+		FQuat LocalDelta = FQuat::Identity;
+		if (bHasLastControlRotation)
+		{
+			LocalDelta = LastControlRotationQuat.Inverse() * AimQuat;
+			// q and -q encode the same orientation; keep the shortest arc so a sign flip (e.g. when
+			// the yaw crosses +/-180) does not turn into a full-turn delta
+			if (LocalDelta.W < 0.f)
+			{
+				LocalDelta = FQuat(-LocalDelta.X, -LocalDelta.Y, -LocalDelta.Z, -LocalDelta.W);
+			}
+		}
+		EvalSpec.ControlRotationDelta = LocalDelta.Rotator();
+		LastControlRotationQuat = AimQuat;
 		bHasLastControlRotation = true;
 	}
 

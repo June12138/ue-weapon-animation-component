@@ -315,7 +315,8 @@ private:
 
 	// input tracking
 	bool bHasLastControlRotation = false;
-	FRotator LastControlRotation = FRotator::ZeroRotator;
+	/** Previous aim orientation, kept as a quaternion for the aim-local shortest-arc delta */
+	FQuat LastControlRotationQuat = FQuat::Identity;
 
 	// --- event dispatch caches ---
 	// Built once whenever the animator set changes (RebuildAnimatorCaches), so broadcasting an
