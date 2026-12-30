@@ -1053,7 +1053,7 @@ protected:
 
 ## 4.7 值驱动器（ValueDriver）
 
-> **状态：已实现**（`Public/Animators/WeaponValueDriver.h` + `.cpp`）。已接入：`UWeaponFireAnimator_Kick` 的恢复分支（`FWeaponFireKickStruct::RecoverDrive`）与 `UWeaponAnimator_Sway`（`FWeaponSwayParams::SwayDrive`）。
+> **状态：已实现**（`Public/Animators/WeaponValueDriver.h` + `.cpp`）。已接入：`UWeaponFireAnimator_Kick` 的恢复分支（`FWeaponFireKickStruct::RecoverDrive`）、`UWeaponFireAnimator_Gradual` 的构建与恢复分支（`FWeaponFireGradualStruct::BuildDrive` / `RecoverDrive`）与 `UWeaponAnimator_Sway`（`FWeaponSwayParams::SwayDrive`）。
 
 ### 4.7.1 现状与动机
 
@@ -1120,7 +1120,7 @@ Handlagging / BSSpringDamper 本身仍不进 driver（保留各自的逐轴状�
 ### 4.7.6 迁移顺序与验证
 
 1. ✅ 已完成：落地 driver + 三个 params struct；`UWeaponAnimatorBase::ComputeInterpAlpha` 改成一行转发（公式单一归属）。
-2. 逐个替换：**Kick 恢复分支 ✅**（`KickRecoverRate` → `FWeaponFireKickStruct::RecoverDrive`，状态换成 `FWeaponDriveChannel[3]` ×2）→ Gradual（构建 + 恢复）→ Tilt → Jump → Bob → **Sway ✅**（`float SwayInterpolationRate` → `TInstancedStruct<FWeaponDriveParamsBase> SwayDrive`，默认 `FWeaponDriveInterpParams`，rate 5 = 原来的 `SwayInterpolationRate`，状态换成 `FWeaponDriveChannel[3]`）→ MovementOffset；每个把 `float XxxRate` 换成 `TInstancedStruct<FWeaponDriveParamsBase>`，默认填回现有 rate 与现有模式，删旧字段。
+2. 逐个替换：**Kick 恢复分支 ✅**（`KickRecoverRate` → `FWeaponFireKickStruct::RecoverDrive`，状态换成 `FWeaponDriveChannel[3]` ×2）→ **Gradual 构建 + 恢复 ✅**（`GradualInterpolationRate` / `GradualRecoverRate` → `FWeaponFireGradualStruct::BuildDrive` / `RecoverDrive`，默认均为 `FWeaponDriveLegacyEaseOutParams`，rate 2 / 5，状态换成 `FWeaponDriveChannel[3]` ×2）→ Tilt → Jump → Bob → **Sway ✅**（`float SwayInterpolationRate` → `TInstancedStruct<FWeaponDriveParamsBase> SwayDrive`，默认 `FWeaponDriveInterpParams`，rate 5 = 原来的 `SwayInterpolationRate`，状态换成 `FWeaponDriveChannel[3]`）→ MovementOffset；每个把 `float XxxRate` 换成 `TInstancedStruct<FWeaponDriveParamsBase>`，默认填回现有 rate 与现有模式，删旧字段。
 3. 全部迁完后删基类 `ComputeInterpAlpha`。
 4. 验证（无需引擎场景）：三种模式分别与现有公式逐位对比，覆盖 `dt = 0`、距离极小、`Rate <= 0`、旋转 normalize 四类边界。
 
@@ -1285,7 +1285,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 | --- | --- | --- |
 | `UWeaponAnimator_FixedDelta` | 静态 | 被某个 Pose 的第 0 层引用即基座；每个姿态通常有自己的条目（`Base_Stand` / `Base_Crouch` / `Base_ADS`） |
 | `UWeaponFireAnimator_Kick` | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7。**已改**：播放改为从开火瞬间的快照混合（`起点 + (目标 − 起点) × 系数`），上一发未恢复的残留不再被覆盖，见 §4.6.4 |
-| `UWeaponFireAnimator_Gradual` | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后按 `GradualRecoverRate` 恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator |
+| `UWeaponFireAnimator_Gradual` | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator；构建与恢复改走 `FWeaponValueDriver`（`FWeaponFireGradualStruct::BuildDrive` 默认 `FWeaponDriveLegacyEaseOutParams` rate 2，`RecoverDrive` 默认 `FWeaponDriveLegacyEaseOutParams` rate 5，两者可分别配置不同类型 / 速率），见 §4.7 |
 | `UWeaponAnimator_Bob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
 | `UWeaponAnimator_Sway` | `Spec.ControlRotationDelta` | `FWeaponValueDriver` 平滑（`SwayDrive`，默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`）+ 预设 clamp。每条轴一个 `FWeaponSwayAxis`（`Input` 选 `ControlRotationDelta` 分量、`Output` 选写入的旋转轴，累加到目标旋转；Pitch / Yaw / Roll 各一条）。**已修**：输入是 aim 局部空间四元数差算出的角速度（度/秒，最短弧），幅度不再随帧率变化、俯仰 ±90° 不再绕错轴。**典型共享条目**：站姿 / 蹲姿引用同一个 `Sway` |
 | `UWeaponAnimator_ControlPitchOffset` | `Spec.ControlRotation.Pitch` | 先经 `FWeaponValueDriver`（`PitchDrive`，默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`）把 Pitch 平滑到目标值；按平滑后 Pitch 符号选 `PositiveOffset`（>= 0）或 `NegativeOffset`（< 0），`PitchAlphaCurve` 一维曲线按平滑后 Pitch 采样得到 alpha，输出 `Lerp(0, Offset, Alpha)` 的位移（无旋转） |
@@ -1296,7 +1296,7 @@ Blend（Transform plain blend + 全局 anchor 位移同 alpha 线性插值，见
 
 所有 animator 都实现了 `ResetState()`。
 
-**默认值归属**：`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` 的默认值写在**自己的成员初始化器**里（Sway 每轴的 `Multiplier` / `Max` 在 `FWeaponSwayAxis` 的成员初始化器里，`FWeaponSwayStruct` 构造函数只映射各通道的 `Input` / `Output`、Yaw 反向与 Roll 关闭；Kick 的 6 个轴采样器默认值也在 `FWeaponFireKickStruct` 的成员初始化器里，采样器自身的默认值只是中性值）；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile`，因为 Idle / Move 本来就不同；Kick / Gradual / Sway params 构造函数只设 `AssociatedAnimatorClass`）。之前有过结构体自身默认与 params 构造函数默认值并存的两套真值 —— 已统一。
+**默认值归属**：`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` 的默认值写在**自己的成员初始化器**里（Sway 每轴的 `Multiplier` / `Max` 在 `FWeaponSwayAxis` 的成员初始化器里，`FWeaponSwayStruct` 构造函数只映射各通道的 `Input` / `Output`、Yaw 反向与 Roll 关闭；Kick 的 6 个轴采样器默认值也在 `FWeaponFireKickStruct` 的成员初始化器里，采样器自身的默认值只是中性值）；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile`，因为 Idle / Move 本来就不同；Kick / Gradual / Sway params 构造函数只设 `AssociatedAnimatorClass` 与各自的 driver 类型（Kick 的 `RecoverDrive`、Gradual 的 `BuildDrive` / `RecoverDrive`、Sway 的 `SwayDrive`））。之前有过结构体自身默认与 params 构造函数默认值并存的两套真值 —— 已统一。
 
 `FWeaponAnimEvalSpec` 刻意保持很小，只有 `DeltaTime` / `ControlRotation` / `ControlRotationDelta` / `InputVector` / `AnimComponent`：状态类信息（站姿、开镜、型号预设）归 Pose（通过层引用与层配置表达），派生量（速度比、混合权重）由需要它的 Animator 自己算。
 

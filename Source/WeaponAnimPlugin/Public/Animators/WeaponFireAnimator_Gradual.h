@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Animators/WeaponValueDriver.h"
 #include "WeaponAnimatorBase.h"
 #include "Animators/WeaponAnimatorInterfaces.h"
 #include "WeaponFireAnimator_Gradual.generated.h"
@@ -21,13 +22,24 @@ struct WEAPONANIMPLUGIN_API FWeaponFireGradualStruct
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gradual")
 	FRotator GradualRotationOffset = FRotator(6.f, 0.f, 0.f);
 
-	/** Rate at which the current offset / rotation follows the gradual target */
+	/**
+	 * How the offset / rotation follows the gradual target while the burst is ongoing.
+	 *
+	 * The params type selects the integrator (see FWeaponValueDriver); the type is filled in by
+	 * FWeaponFireGradualParams, the rate keeps the default of the params struct it selects.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gradual")
-	float GradualInterpolationRate = 2.f;
+	TInstancedStruct<FWeaponDriveParamsBase> BuildDrive;
 
-	/** Rate at which the offset / rotation returns to zero once the burst is over */
+	/**
+	 * How the offset / rotation returns to zero once the burst is over.
+	 *
+	 * Independently configurable from BuildDrive: the params type selects the integrator (see
+	 * FWeaponValueDriver); the type is filled in by FWeaponFireGradualParams, the rate keeps the
+	 * default of the params struct it selects.
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gradual")
-	float GradualRecoverRate = 5.f;
+	TInstancedStruct<FWeaponDriveParamsBase> RecoverDrive;
 };
 
 /** Gradual animator params: the gradual profile plus how long one shot keeps it building */
@@ -58,6 +70,10 @@ struct WEAPONANIMPLUGIN_API FWeaponFireGradualParams : public FWeaponAnimatorPar
  * Event driven through IWeaponFireAnimator (OnFire), no curve table: the time base is
  * "accumulated over a burst", not a single normalized progress.
  *
+ * Both phases are smoothed by FWeaponValueDriver: building towards the configured offset uses
+ * FWeaponFireGradualStruct::BuildDrive and recovering to zero uses
+ * FWeaponFireGradualStruct::RecoverDrive, so the two phases can use different integrators / rates.
+ *
  * The per-shot kick lives in UWeaponFireAnimator_Kick; a pose that wants both simply chains both
  * animators.
  */
@@ -77,8 +93,10 @@ protected:
 	UPROPERTY()
 	FWeaponFireGradualParams Params;
 
-	FVector CurrentGradualOffset = FVector::ZeroVector;
-	FRotator CurrentGradualRotation = FRotator::ZeroRotator;
+	/** Current offset: one channel per axis (X / Y / Z) */
+	FWeaponDriveChannel LocationChannels[3];
+	/** Current rotation: one channel per axis (Pitch / Yaw / Roll) */
+	FWeaponDriveChannel RotationChannels[3];
 	/** Time left during which the offset keeps building; reset on every shot */
 	float AccumulateTimeLeft = 0.f;
 };

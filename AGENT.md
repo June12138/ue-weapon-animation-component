@@ -64,7 +64,7 @@ Design source of truth: `Docs/Design/WeaponAnimator.md`.
 | Animator | Driven by |
 | --- | --- |
 | `FireAnimator_Kick` | `OnFire(RecoilDirection)` event + one `FWeaponKickAxisSampler` per degree of freedom (sampled once per shot) + `KickCurveTable` (one normalized curve per degree of freedom, rows `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw`); single-shot kick only, no curve table means no kick |
-| `FireAnimator_Gradual` | `OnFire` event (the recoil direction is ignored); drifts towards `GradualOffset` / `GradualRotationOffset` for `AccumulateTime` after every shot (reset per shot, so sustained fire keeps it building), then recovers |
+| `FireAnimator_Gradual` | `OnFire` event (the recoil direction is ignored); drifts towards `GradualOffset` / `GradualRotationOffset` for `AccumulateTime` after every shot (reset per shot, so sustained fire keeps it building), then recovers; both phases run through `FWeaponValueDriver` (`FWeaponFireGradualStruct::BuildDrive` / `RecoverDrive`, independently configurable) |
 | `JumpAnimator_Offset` | `OnJumpStart` / `OnJumpMidAir` / `OnJumpEnd`; four-state machine driving a vertical offset |
 | `TiltAnimator_Roll` | `OnTiltChanged` / `SetTilt`; lateral offset + roll |
 | `Bob` | every frame: `Spec.DeltaTime` + `Spec.InputVector`; `IdleProfile`/`MoveProfile` blended with the smoothed input magnitude as alpha |

@@ -379,7 +379,7 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
 | `FWeaponSwayParams` | `UWeaponAnimator_Sway` | `FWeaponSwayStruct Sway`（Pitch / Yaw / Roll 每条轴一个 `FWeaponSwayAxis`：`Multiplier` / `Max` + `Input` / `Output` 枚举）+ `SwayDrive`（值驱动器参数） |
 | `FWeaponControlPitchOffsetParams` | `UWeaponAnimator_ControlPitchOffset` | `PositiveOffset` / `NegativeOffset`（按平滑后的 Pitch 符号选择）+ `PitchAlphaCurve`（一维曲线，按平滑后的 Pitch 采样，负值直接采样曲线负值区）+ `PitchDrive`（Pitch 平滑驱动器）；输出 `Lerp(0, Offset, Alpha)` 的位移 |
 | `FWeaponFireKickParams` | `UWeaponFireAnimator_Kick` | `FWeaponFireKickStruct Kick`（6 个自由度各一个 `FWeaponKickAxisSampler`，见下节“Kick 轴采样器”）+ `KickAnimTime` + `KickCurveTable`（6 自由度曲线表，见下节“曲线采样”）；**单次开火**的 kick |
-| `FWeaponFireGradualParams` | `UWeaponFireAnimator_Gradual` | `FWeaponFireGradualStruct Gradual` + `AccumulateTime`；**持续开火**时逐渐位移 / 旋转，不接曲线 |
+| `FWeaponFireGradualParams` | `UWeaponFireAnimator_Gradual` | `FWeaponFireGradualStruct Gradual`（`GradualOffset` / `GradualRotationOffset` + `BuildDrive` / `RecoverDrive` 两套值驱动器参数）+ `AccumulateTime`；**持续开火**时逐渐位移 / 旋转，不接曲线；构建与恢复可用不同 driver |
 | `FWeaponJumpOffsetParams` | `UWeaponJumpAnimator_Offset` | 7 个跳跃参数 |
 | `FWeaponMovementOffsetParams` | `UWeaponAnimator_MovementOffset` | 3 个位移参数 |
 | `FWeaponTiltRollParams` | `UWeaponTiltAnimator_Roll` | `TiltInterpolationRate` / 左右偏移 / `TiltRoll` |
@@ -776,7 +776,7 @@ Rotation = Sample.Rotation      // 曲线值直接是度
 
 # 值驱动器（ValueDriver）
 
-> **状态：已实现**（`Public/Animators/WeaponValueDriver.h` + `.cpp`）。已接入：`UWeaponFireAnimator_Kick` 的恢复分支（`FWeaponFireKickStruct::RecoverDrive`）、`UWeaponAnimator_Sway`（`FWeaponSwayParams::SwayDrive`）；其余 animator 按“迁移顺序”逐个替换。
+> **状态：已实现**（`Public/Animators/WeaponValueDriver.h` + `.cpp`）。已接入：`UWeaponFireAnimator_Kick` 的恢复分支（`FWeaponFireKickStruct::RecoverDrive`）、`UWeaponFireAnimator_Gradual` 的构建与恢复分支（`FWeaponFireGradualStruct::BuildDrive` / `RecoverDrive`）、`UWeaponAnimator_Sway`（`FWeaponSwayParams::SwayDrive`）；其余 animator 按“迁移顺序”逐个替换。
 
 ## 动机
 
@@ -785,7 +785,7 @@ Rotation = Sample.Rotation      // 曲线值直接是度
 | Animator | 状态 | 目标 | 现在的积分器 |
 | --- | --- | --- | --- |
 | Kick | `FWeaponDriveChannel[3]` ×2 | 恢复分支 → 0；播放分支走曲线表（不进 driver） | ✅ `FWeaponValueDriver`（`FWeaponDriveLegacyEaseOutParams`） |
-| Gradual | `FVector` + `FRotator` | 构建 → 配置偏移；恢复 → 0 | 同上（两套 rate） |
+| Gradual | `FWeaponDriveChannel[3]` ×2 | 构建 → 配置偏移；恢复 → 0 | ✅ `FWeaponValueDriver`（`BuildDrive` / `RecoverDrive`，默认均为 `FWeaponDriveLegacyEaseOutParams`，rate 2 / 5） |
 | Bob | `FVector` + `FRotator` | 每帧由相位算出的 target | 同上（位移 / 旋转两个 rate） |
 | Tilt | `FVector` + `float` | 按 `TiltDirection` 选 0 / Left / Right | 同上 |
 | Jump | `float` | 按状态机选 0 / Jump / MidAir / Land | 同上（rate 随状态切换） |

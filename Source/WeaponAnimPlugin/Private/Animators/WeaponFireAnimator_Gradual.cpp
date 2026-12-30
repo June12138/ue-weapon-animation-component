@@ -10,8 +10,14 @@ FWeaponFireGradualParams::FWeaponFireGradualParams()
 	// 1:1 association, read back by the component when it builds the animator
 	AssociatedAnimatorClass = UWeaponFireAnimator_Gradual::StaticClass();
 
-	// The profile defaults live in FWeaponFireGradualStruct's member initializers, so every field has
-	// exactly one owner.
+	// The build / recover drive types are picked here, exactly like the animator class above; the
+	// build drive keeps the legacy rate 2, the recover drive keeps the default rate 5. The rest of
+	// the profile defaults live in FWeaponFireGradualStruct's member initializers, so every field
+	// has exactly one owner.
+	Gradual.BuildDrive.InitializeAs<FWeaponDriveLegacyEaseOutParams>();
+	Gradual.BuildDrive.GetMutable<FWeaponDriveLegacyEaseOutParams>().Rate = 2.f;
+	Gradual.RecoverDrive.InitializeAs<FWeaponDriveLegacyEaseOutParams>();
+	Gradual.RecoverDrive.GetMutable<FWeaponDriveLegacyEaseOutParams>().Rate = 5.f;
 }
 
 void UWeaponFireAnimator_Gradual::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
@@ -39,20 +45,27 @@ FTransform UWeaponFireAnimator_Gradual::Evaluate(const FWeaponAnimEvalSpec& Spec
 	// Keeps building while the burst is ongoing, then recovers once it is over
 	AccumulateTimeLeft = FMath::Max(AccumulateTimeLeft - DeltaTime, 0.f);
 
+	// The driver owns the smoothing: each phase uses its own params, so build and recover can
+	// select different integrators and rates.
 	if (AccumulateTimeLeft > 0.f)
 	{
-		const float BuildAlpha = ComputeInterpAlpha(DeltaTime, Params.Gradual.GradualInterpolationRate);
-		CurrentGradualOffset = FMath::Lerp(CurrentGradualOffset, Params.Gradual.GradualOffset, BuildAlpha);
-		CurrentGradualRotation = FMath::Lerp(CurrentGradualRotation, Params.Gradual.GradualRotationOffset, BuildAlpha);
+		FWeaponValueDriver::Drive(LocationChannels, Params.Gradual.GradualOffset, DeltaTime,
+		                          Params.Gradual.BuildDrive);
+		FWeaponValueDriver::Drive(RotationChannels, Params.Gradual.GradualRotationOffset, DeltaTime,
+		                          Params.Gradual.BuildDrive);
 	}
 	else
 	{
-		const float RecoverAlpha = ComputeInterpAlpha(DeltaTime, Params.Gradual.GradualRecoverRate);
-		CurrentGradualOffset = FMath::Lerp(CurrentGradualOffset, FVector::ZeroVector, RecoverAlpha);
-		CurrentGradualRotation = FMath::Lerp(CurrentGradualRotation, FRotator::ZeroRotator, RecoverAlpha);
+		FWeaponValueDriver::Drive(LocationChannels, FVector::ZeroVector, DeltaTime,
+		                          Params.Gradual.RecoverDrive);
+		FWeaponValueDriver::Drive(RotationChannels, FRotator::ZeroRotator, DeltaTime,
+		                          Params.Gradual.RecoverDrive);
 	}
 
-	Output = FTransform(CurrentGradualRotation, CurrentGradualOffset, FVector::OneVector);
+	const FVector CurrentOffset = FWeaponValueDriver::GetVector(LocationChannels);
+	const FRotator CurrentRotation = FWeaponValueDriver::GetRotator(RotationChannels);
+
+	Output = FTransform(CurrentRotation, CurrentOffset, FVector::OneVector);
 
 	return Super::Evaluate(Spec);
 }
@@ -61,7 +74,7 @@ void UWeaponFireAnimator_Gradual::ResetState()
 {
 	Super::ResetState();
 
-	CurrentGradualOffset = FVector::ZeroVector;
-	CurrentGradualRotation = FRotator::ZeroRotator;
+	FWeaponValueDriver::SetChannels(LocationChannels, FVector::ZeroVector);
+	FWeaponValueDriver::SetChannels(RotationChannels, FRotator::ZeroRotator);
 	AccumulateTimeLeft = 0.f;
 }
