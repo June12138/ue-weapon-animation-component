@@ -68,7 +68,7 @@ public:
 	 * once per frame, one state).
 	 * Editing this at runtime requires calling LoadAnimDefinition again to rebuild animators.
 	 */
-	UPROPERTY(EditAnywhere, Category = "WeaponAnim")
+	UPROPERTY(EditAnywhere, Category = "WeaponAnim", meta = (TitleProperty = "AnimatorName"))
 	TArray<FWeaponAnimatorEntry> Animators;
 
 	/**

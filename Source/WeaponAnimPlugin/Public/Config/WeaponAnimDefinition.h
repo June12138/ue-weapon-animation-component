@@ -101,7 +101,7 @@ struct WEAPONANIMPLUGIN_API FWeaponPoseEntry
 	FName PoseName;
 
 	/** Chained composition: earlier layers are outer transforms; layer 0 is the base by convention */
-	UPROPERTY(EditAnywhere, Category = "Layer")
+	UPROPERTY(EditAnywhere, Category = "Layer", meta = (TitleProperty = "AnimatorName"))
 	TArray<FWeaponPoseLayer> Layers;
 };
 
@@ -122,8 +122,13 @@ class WEAPONANIMPLUGIN_API UWeaponAnimDefinition : public UDataAsset
 {
 	GENERATED_BODY()
 public:
-	/** The animator pool: one entry per effect, referenced by pose layers by name */
-	UPROPERTY(EditDefaultsOnly, Category = "Animators")
+	/**
+	 * The animator pool: one entry per effect, referenced by pose layers by name.
+	 *
+	 * TitleProperty shows AnimatorName on the collapsed array row, right after "Index [n]",
+	 * so the pool can be read without expanding every entry.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Animators", meta = (TitleProperty = "AnimatorName"))
 	TArray<FWeaponAnimatorEntry> Animators;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Poses")
