@@ -58,6 +58,7 @@ public:
 	/**
 	 * Optional data asset. When set, LoadAnimDefinition copies its animator pool, poses and
 	 * anchors into this component; when empty, the inline copies below are used as-is.
+	 * LoadAnimDefinition(Definition, LerpTime) overwrites this with the asset it is given.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "WeaponAnim")
 	TObjectPtr<UWeaponAnimDefinition> AnimDefinition;
@@ -83,13 +84,26 @@ public:
 	// --- lifecycle ---
 
 	/**
-	 * Copies the pool, poses and anchors out of AnimDefinition (when set) and rebuilds the runtime
-	 * animators. Must be called again after Animators / Poses / the params are changed at runtime.
-	 * The pose the component is currently on is preserved by name when the new list still contains
-	 * it.
+	 * Copies the pool, poses and anchors out of the target definition and rebuilds the runtime
+	 * animators.
+	 *
+	 * Definition: nullptr uses the AnimDefinition configured on the component (the Blueprint's
+	 * initial value - BeginPlay calls this with no arguments); a non-null asset is written into
+	 * AnimDefinition first and becomes the authoritative source.
+	 *
+	 * LerpTime: 0 switches instantly, with no interpolation (negative and NaN behave the same). A
+	 * positive duration freezes the current output as the blend source and linearly interpolates
+	 * from it to the live output of the new profile, which starts evaluating on the next frame.
+	 * The old animator pool and pose pool are dropped wholesale, so nothing of the old config
+	 * keeps evaluating: the blend takes the snapshot as its only baseline. The transition uses the
+	 * same slot as SetTargetPose, so switching again mid-lerp continues from what is on screen
+	 * and discards the remaining time.
+	 *
+	 * Must be called again after Animators / Poses / the params are changed at runtime. The pose
+	 * the component is currently on is preserved by name when the new list still contains it.
 	 */
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
-	void LoadAnimDefinition();
+	void LoadAnimDefinition(UWeaponAnimDefinition* Definition = nullptr, float LerpTime = 0.f);
 
 	/**
 	 * Clears every animator's runtime state (recoil kick, bob phase, jump phase, smoothed

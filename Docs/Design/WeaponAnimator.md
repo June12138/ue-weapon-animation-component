@@ -42,8 +42,8 @@ Component.Tick
   ├─ EvaluatePose(TargetPoseIndex)    // 纯函数，两趟解析，复用 RawTransforms（不再调 Evaluate）：
   │                                   //   pass 1 累加本 Pose 的统一全局 anchor 位移 D = Σ_{启用且开关 ON 的层} L_i
   │                                   //   pass 2 每一层对着同一个 A₀(AnchorName) + D 解析支点并链式相乘
-  ├─ TransitPose()                    // 推进 BlendAlpha
-  ├─ Blend(TransitionFromTransform, PoseOutputs[TargetPose], BlendAlpha)   // Transform plain blend：location lerp + quat slerp
+  ├─ TransitPose()                    // 推进过渡槽 alpha（SetTargetPose / LoadAnimDefinition 共用同一个槽）
+  ├─ Blend(TransitionFromTransform, PoseOutputs[TargetPose], BlendAlpha)   // 快照 → 目标 profile 的实时输出；Transform plain blend：location lerp + quat slerp
   ├─ Blend(TransitionFromAnchorDisplacement, PoseAnchorDisplacements[TargetPose], BlendAlpha)   // anchor 位移同 alpha 线性插值（ε 短路/瞬切与 Transform 一致）
   ├─ 输出最终 OutputTransform + OutputAnchorDisplacement
   └─ DrawDebugger()                   // 挂了调试器才画（目标坐标系 + 锚点原位/位移后），否则直接返回
@@ -72,8 +72,8 @@ Component.Tick
 | int32 | ActivePoseIndex | 当前 Pose 下标 |
 | int32 | TargetPoseIndex | Blend 目标 Pose 下标 |
 | float | PoseTransitionAlpha | 0~1，线性推进（`PoseTransitionRate = 1 / TransitionTime`） |
-| FTransform | TransitionFromTransform | 过渡开始时冻结的输出 Transform 快照，作为 Transform Blend 源 |
-| FVector | TransitionFromAnchorDisplacement | 过渡开始时冻结的输出 anchor 位移快照（当前全局 `D`），作为 anchor 位移 Blend 源 |
+| FTransform | TransitionFromTransform | **过渡槽**的 Transform 快照：切换瞬间（`SetTargetPose` / `LoadAnimDefinition`）把当前最终 `OutputTransform` 存进来，作为 Blend 源 |
+| FVector | TransitionFromAnchorDisplacement | 过渡槽的 anchor 位移快照（当前最终全局 `D`），作为 anchor 位移 Blend 源 |
 | FVector | OutputAnchorDisplacement | 与 `OutputTransform` 同帧的最终混合后全局 anchor 位移（`UPROPERTY(BlueprintReadOnly, VisibleAnywhere)`；派生只读读数，任意 anchor 当前实际位置 = `Anchors[name] + OutputAnchorDisplacement`；**不驱动任何东西**） |
 | bool | bIsTransitioning | 是否正在过渡 |
 | FWeaponAnimEvalSpec | EvalSpec | 每帧组装，下发给池里所有 Animator |
@@ -81,9 +81,10 @@ Component.Tick
 | `TWeakObjectPtr<USceneComponent>` | DebuggerOriginComponent | 调试绘制的目标坐标系组件（弱引用，目标销毁即停止绘制）；未挂调试器时为空 |
 | FName | DebuggerSocketName | 调试绘制的 socket 名；目标组件上存在该 socket 时用 socket 坐标系 |
 
-> **没有 `BlendCurve` / `BlendTime`**：过渡时长是 `SetTargetPose(PoseName, TransitionTime)` 的参数，alpha 线性推进；需要曲线时在外部自行映射。
+> **没有 `BlendCurve` / `BlendTime`**：过渡时长是 `SetTargetPose(PoseName, TransitionTime)` / `LoadAnimDefinition(Definition, LerpTime)` 的参数，alpha 线性推进；需要曲线时在外部自行映射。
 
-> **过渡源是冻结快照（Transform 与 anchor 位移双冻结）**：`SetTargetPose` 把当前 `OutputTransform` 存进 `TransitionFromTransform`、把当前 `OutputAnchorDisplacement` 存进 `TransitionFromAnchorDisplacement`，并把 alpha 归零；之后分别 Blend：`BlendTransforms(TransitionFromTransform, PoseOutputs[TargetPose], Alpha)` 与 `D_α = FMath::Lerp(TransitionFromAnchorDisplacement, PoseAnchorDisplacements[TargetPose], Alpha)`。因为源不是 `ActivePose` 的实时输出，**过渡中途再次切换不会回跳**，Transform 与 anchor 位移都从屏幕上当前状态继续。代价是过渡期间源 Pose 的动画不再贡献（池里的 Animator 状态仍然常驻热着）。
+> **过渡源是快照（Transform 与 anchor 位移双冻结）**：切换瞬间把当前最终 `OutputTransform` 存进 `TransitionFromTransform`、把当前最终 `OutputAnchorDisplacement` 存进 `TransitionFromAnchorDisplacement`，并把 alpha 归零；之后分别 Blend：`BlendTransforms(TransitionFromTransform, PoseOutputs[TargetPose], Alpha)` 与 `D_α = FMath::Lerp(TransitionFromAnchorDisplacement, PoseAnchorDisplacements[TargetPose], Alpha)`。因为源不是 `ActivePose` 的实时输出，**过渡中途再次切换不会回跳**，Transform 与 anchor 位移都从屏幕上当前状态继续。代价是过渡期间源侧的动画不再贡献（切 Pose 时池里的 Animator 状态仍然常驻热着）。
+> **全组件只有一个过渡槽（`SetTargetPose` 与 `LoadAnimDefinition` 共用）**：没有第二层 Blend、没有跨层冻结规则 —— 任何一次切换都是“把当前最终输出存成快照 + alpha 归零 + 换目标”，因此恒连续、不跳变。见下面“Definition 切换（LoadAnimDefinition）”一节。
 
 ### 预设锚点（Anchor）
 
@@ -159,7 +160,7 @@ Component.Tick
 - **不分别 Blend 锚点表 / Animator 内部状态**：`Anchors` 表不参与 Blend，也不 Blend animator 内部状态（源 Pose 在过渡期间不贡献，但池里的 Animator 状态仍常驻热着）；被 Blend 的只有派生读数 `D`（单一全局向量）。alpha 线性推进，无 Blend 曲线。
 - **共享条目在过渡中天然连续**：两端引用同一个池条目时，该效果在两端**完全一致**（同一份状态、同一帧原始变换），过渡只是把「不同的层」差异抹平，不会让共享效果淡入淡出。
 - **过渡期间 Transform 上残留的微量锚点漂移可接受**：两端各层开关均 OFF、都把武器上的准星点钉在父空间锚点 `A₀` 上时，直接插值两端 Transform 不完全保持该不变式——实测 WAD_Test Aim pose roll 0→5° 在 Alpha = 0.5 时约 0.011 cm（yaw 约 0.03 cm）。**该 ~0.01 cm 量级肉眼不可见，接受**。`D` 本身按 alpha 线性插值，**无漂移、端点精确**（`α=0` 精确等于源快照 `D`，`α=1` 精确等于目标 Pose 的 `D`）。
-- **中途换目标不跳变（双冻结）**：`SetTargetPose` 同时把当前 `OutputTransform` 冻结进 `TransitionFromTransform`、把当前 `OutputAnchorDisplacement` 冻结进 `TransitionFromAnchorDisplacement`，并把 alpha 归零；输出恒等于快照，Transform 与 anchor 位移都从屏幕当前状态继续、不回跳。
+- **中途换目标不跳变（双冻结）**：`SetTargetPose` 同时把当前最终 `OutputTransform` 冻结进 `TransitionFromTransform`、把当前最终 `OutputAnchorDisplacement` 冻结进 `TransitionFromAnchorDisplacement`，并把 alpha 归零；输出恒等于快照，Transform 与 anchor 位移都从屏幕当前状态继续、不回跳。`LoadAnimDefinition` 用的是**同一个过渡槽**（只是时长参数叫 `LerpTime`）。
 - **过渡完成**：`ActivePoseIndex = TargetPoseIndex`、alpha = 1 后，`OutputAnchorDisplacement = PoseAnchorDisplacements[ActivePoseIndex]`。
 - 各层开关不同、或任意层 ON 改变了统一 `D` 时，过渡期间“哪个点被钉住”**不做任何保证**（见下方说明）。
 
@@ -168,6 +169,39 @@ Component.Tick
 > **状态：不再计划启用。旧留档基于旧两档前提，已作废，不再启用。** 当前方案（Transform plain blend + `D` 同 alpha 线性插值）已定；~0.01 cm 的 Transform 过渡漂移接受，`D` 端点精确、无漂移。
 
 - 旧 pinned blend 留档（Pose 级 `BlendPivotAnchor` / `BlendPivotMode` 声明、`ParentFixed ⇒ X = To⁻¹(A)` 与 `FollowWeapon ⇒ X = A` 的映射、`None` = Auto 规则）建立在 `081dc62` / `08c4516` 的旧两档前提上；旧两档已纠正为“统一按 `A₀(name) + D` 解析支点 + 开关只决定本层位移是否进入全局 `D`”，因此旧留档**整体作废、不再启用、不再按新模型重推**（无需合成新公式）。不要复用旧两档公式。
+
+### Definition 切换（LoadAnimDefinition）
+
+> **状态：已实现（待编译 / 手算验证）。**
+
+`LoadAnimDefinition(UWeaponAnimDefinition* Definition = nullptr, float LerpTime = 0.f)`：换配置资产（换枪 / 运行时重配）并重建池，同时可以带一段线性过渡。
+
+| 参数 | 约定 |
+| --- | --- |
+| `Definition` | **目标 Definition**。`nullptr` = 用组件上已配置的 `AnimDefinition`（蓝图里配的初始值）；非空 = 先把它写进 `AnimDefinition`（成为新的权威源，之后的无参调用与重建都指向它），再加载。**不能用 `nullptr` 清空** —— 要清空请直接改属性 |
+| `LerpTime` | 过渡时长（秒）。`LerpTime = 0` ⇒ **不走插值、直接瞬切**（`!(LerpTime > eps)` 判定，`<= 0` 与 NaN 同理）；`> 0` ⇒ 在这段时间里把输出从**调用瞬间的快照**线性插值到新 profile 的实时输出 |
+
+**启动**：`BeginPlay` 用 `LerpTime = 0` 调无参的 `LoadAnimDefinition()` ⇒ 加载蓝图里配置的 `AnimDefinition`（没有就继续用组件内联的池 / Pose / 锚点表），**不做插值**。
+
+**加载本身不变的部分**：目标 Definition 的 `Animators` / `Poses` / `Anchors` 值拷贝进组件（DA 是权威源，组件内联副本被整体覆盖；运行期 `SetAnchorPosition` 的改动也被新表覆盖）；**旧配置直接不再求值** —— Animator 池与 Pose 池整体清空重建（`NewObject + Init`，事件缓存先清后建），不保留旧池、不保留旧的 Pose 过渡状态；**当前 Pose 按名字保留**（新表里没有这个名字就落到 Pose 0）；新池从下一帧起**每帧全量求值**（“同时开始求值目标 profile”）。
+
+**过渡语义（快照 → 目标 profile 的实时输出，线性）**：
+
+- **快照即唯一基准**：调用瞬间把当前最终输出（`OutputTransform` 与 `OutputAnchorDisplacement`）存进**同一个过渡槽**（`TransitionFromTransform` / `TransitionFromAnchorDisplacement`），alpha 归零。之后不做任何“保留旧配置 / 冻结旧配置 / 固定旧状态”的事 —— 旧配置已经不存在了，**后续 Blend 只以快照为基准**，与旧配置的求值、旧配置的过渡状态都无关；
+- 每帧：`Output = Blend(TransitionFrom*, PoseOutputs[Target] / PoseAnchorDisplacements[Target], alpha)` —— 与切 Pose 完全同一条路径（location lerp + quat slerp、`D` 同 alpha 线性插值、ε 短路 / 瞬切规则一致）；alpha 线性推进，无曲线；
+- **目标侧是活的**：新 profile 的池每帧照常求值，过渡期间目标侧不是冻结值；
+- **过渡中再切换**（再 `LoadAnimDefinition`，或期间调 `SetTargetPose`）⇒ 都是“把当前最终输出存成快照 + alpha 归零 + 换目标”，因此恒连续、不回跳；**代价**是上一次过渡剩余的时长被丢弃，按新的时长重新起算（单一过渡槽的固有取舍）；
+- **`LerpTime = 0` ⇒ 不走插值直接瞬切**：alpha = 1、当帧直取新 profile 的输出，行为与今天完全一致。
+
+**单一过渡槽（不引入第二层 Blend）**：`SetTargetPose` 与 `LoadAnimDefinition` 共用同一组字段（`TransitionFromTransform` / `TransitionFromAnchorDisplacement` / `PoseTransitionAlpha` / `PoseTransitionRate` / `bIsTransitioning`），差别只有目标是谁、时长参数叫什么。因此**不需要“两层 Blend / 各冻各层”那一套** —— 任何切换都从屏幕当前画面重新起算，结构上不可能二次混合。
+
+**anchor 读数**：`OutputAnchorDisplacement` 用同一 alpha 从快照 `D` 线性插值到新 profile 的 `D`（端点精确）；`Anchors` 表在加载那一帧就被新 Definition 整体替换、不参与 Blend，过渡期间 `Anchors[name] + OutputAnchorDisplacement` 只是两份配置数值的线性混合，不做任何钉点保证。
+
+**其他约定**：
+
+- 旧 animator 全部失效：`FindAnimatorsByClass` 的返回引用必须重新查询（与今天一致）；事件（`Fire` / `Jump*` / `SetTilt`）从加载那一刻起只发给**新池**；
+- `ResetAnimatorStates()` 不重建 animator，也不参与过渡槽（沿用今天语义）；
+- 过渡本身零额外开销（复用现有槽与 `BlendTransforms`）；`LoadAnimDefinition` 本身仍是**非热路径**（重建 M 个 animator + 值拷贝），不要每帧调用。
 
 ### 调试绘制（AttachDebugger）
 
@@ -973,7 +1007,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | 基座识别 | 已定：不加根字段/标记，层数组第 0 个即基座；`BuildRuntimeAnimators` 只检查 Pose 非空 / 名字非空且不重复 / 层引用的池条目存在 |
 | **求值次数不变量** | **本次改造后**：每个 **Animator** 每帧恰好求值一次（池级单次循环，与 Pose 引用数无关）；**Pose 合成是纯函数，一帧内可链 0..N 次**（当前每帧只链 Target）。改造前的「每个 Pose 每帧恰好一次，否则状态双倍推进」结构性消失 |
 | 休眠 Pose 的状态 | 已修：池级全量常驻求值后不再有「休眠 Animator」——事件广播与状态积分始终同步，切 Pose 不再重放陈旧 kick |
-| 过渡被打断时的跳变 | 已修：`SetTargetPose` 双冻结 —— 把当前 `OutputTransform` / `OutputAnchorDisplacement` 存进 `TransitionFromTransform` / `TransitionFromAnchorDisplacement`（alpha 归零），中途再切换时 Transform 与 `D` 都从屏幕当前状态继续 |
+| 过渡被打断时的跳变 | 已修：`SetTargetPose` 双冻结 —— 把当前最终 `OutputTransform` / `OutputAnchorDisplacement` 存进 `TransitionFromTransform` / `TransitionFromAnchorDisplacement`（alpha 归零），中途再切换时 Transform 与 `D` 都从屏幕当前状态继续。`LoadAnimDefinition` 的 `LerpTime` 过渡（已实现，待编译验证）用**同一个过渡槽**，不引入第二层 |
 | 配置与逻辑的承载方式 | 已定：params 用 `TInstancedStruct`（纯数据，值拷贝），逻辑用运行时 UObject（`NewObject + Init`）；不再需要 `DuplicateObject` |
 | 事件分发方式 | 已定：按能力族拆成纯 C++ 接口（Fire / Jump / Tilt），基类不声明任何事件；组件加载时在**池**上缓存接口列表，运行期零 Cast；每个池条目恰好收一次事件 |
 | 副作用通道 | **已定：整块不做**。组件对外**驱动**只有 Transform；另有派生只读读数 `OutputAnchorDisplacement`（不驱动任何东西）。镜头震动 / 力反馈 / 相机 roll / 瞄具对齐全部不实现，接口也删干净，等有设计再加 |
@@ -984,7 +1018,8 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | `AssociatedAnimatorClass` 序列化 | **已验证通过**：UHT 生成 `UScriptStruct::TCppStructOps<T>`，`Construct` 走 `::new (Dest) CppStruct()`（`Class.h`），`WithZeroConstructor` 默认 false，因此用户默认构造函数会跑。`FInstancedStruct::InitializeAs` 的两条路径（类型不匹配 → `Reset()` + `InitializeStruct`；类型匹配且无内存 → `ClearScriptStruct`）都会重新构造 ⇒ 编辑器里新增 params 会自动填上类 |
 | params struct 不能再 brace-init | 已踩坑：有基类/构造函数后不再是 aggregate；旧代码的 `{ a, b, c }` 需改为逐字段赋值 |
 | `TInstancedStruct` 与 `FInstancedStruct` | 已踩坑（5.8）：前者是 wrapper，不是后者子类；不能隐式转换。`Init` 参数直接写 `const TInstancedStruct<FWeaponAnimatorParamsBase>&` |
-| `LoadAnimDefinition` 调用时机 | 已实现：`BeginPlay` 自动调用；换枪/换 DA 手动调用，**当前 Pose 按名字保留**，Animator 状态全部重建。需要保留 Animator 对象只清状态时用 `ResetAnimatorStates()`。改造后重建量从 N×M 降到 M |
+| `LoadAnimDefinition` 调用时机 | **已实现（新增参数，待编译验证）**：`BeginPlay` 用 `LerpTime = 0` 调无参 `LoadAnimDefinition()` ⇒ 加载蓝图里配置的 `AnimDefinition`、**不插值**；换枪 / 换 DA 手动调 `LoadAnimDefinition(Definition, LerpTime)`（`nullptr` = 用已配置的那个，非空 = 写入 `AnimDefinition` 后加载），**当前 Pose 按名字保留**，旧 Animator 池 / Pose 池整体清空重建。需要保留 Animator 对象只清状态时用 `ResetAnimatorStates()`。改造后重建量从 N×M 降到 M |
+| Definition 切换过渡 | **已实现（待编译 / 手算验证）**：`LoadAnimDefinition(Definition, LerpTime)` —— 目标 Definition 参数（`nullptr` = 用已配置 / 蓝图初始值；非空 = 写入 `AnimDefinition` 后加载）+ 线性过渡。**单一过渡槽**（与 `SetTargetPose` 共用 `TransitionFrom*` / `PoseTransitionAlpha` / `bIsTransitioning`）：快照 = 调用瞬间的最终输出，旧配置**整体丢弃、不再求值、不保留任何旧状态**，后续 Blend 只以快照为基准；目标 profile 从下一帧起实时求值；`LerpTime = 0`（或 `<= 0` / NaN）⇒ **不走插值直接瞬切**，首次加载用 `LerpTime = 0`；不引入第二层 Blend / 跨层冻结 / 首帧守卫；`D` 同 alpha 线性插值、端点精确，`Anchors` 表整体替换不参与 Blend。详见“Definition 切换（LoadAnimDefinition）”一节 |
 | 数据块改名 | TODO：`FWeapon*Struct` → `FWeapon*Profile`（改名会让旧 BP 资产的序列化数据失配） |
 | 事件族接口划分 | 已定：按能力族拆为 `IWeaponFireAnimator` / `IWeaponJumpAnimator` / `IWeaponTiltAnimator`，纯 native 接口，基类不声明事件 |
 | Animator 具体事件族清单 | 随需求新增接口（新族只动接口 + 组件缓存 + 转发） |

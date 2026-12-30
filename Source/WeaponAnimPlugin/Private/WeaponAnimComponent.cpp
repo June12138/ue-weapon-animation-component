@@ -77,8 +77,9 @@ void UWeaponAnimComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// Builds the runtime animators (and validates the pose list) from AnimDefinition or the
-	// inline Poses
+	// Builds the runtime animators (and validates the pose list) from the configured
+	// AnimDefinition or the inline Poses. LerpTime stays 0: there is nothing on screen to blend
+	// from at startup.
 	LoadAnimDefinition();
 }
 
@@ -633,8 +634,21 @@ FVector UWeaponAnimComponent::BlendAnchorDisplacements(const FVector& From, cons
 	return FMath::Lerp(From, To, Alpha);
 }
 
-void UWeaponAnimComponent::LoadAnimDefinition()
+void UWeaponAnimComponent::LoadAnimDefinition(UWeaponAnimDefinition* Definition, float LerpTime)
 {
+	// Snapshot what is on screen before anything is replaced. The old animator pool and pose pool
+	// are dropped wholesale below, so this snapshot is the only thing the blend can start from:
+	// nothing of the old config keeps evaluating.
+	const FTransform SnapshotTransform = OutputTransform;
+	const FVector SnapshotAnchorDisplacement = OutputAnchorDisplacement;
+
+	// Target definition: nullptr keeps the configured asset (the Blueprint's initial value), a
+	// non-null asset becomes the new authoritative source
+	if (Definition)
+	{
+		AnimDefinition = Definition;
+	}
+
 	// Remember the pose we are on before the pose list is replaced, so a reload (weapon swap,
 	// runtime retune) does not silently drop the player back to pose 0
 	const FName PreviousPoseName = Poses.IsValidIndex(ActivePoseIndex) ? Poses[ActivePoseIndex].PoseName : NAME_None;
@@ -651,6 +665,7 @@ void UWeaponAnimComponent::LoadAnimDefinition()
 		Anchors = AnimDefinition->Anchors;
 	}
 
+	// Rebuilds the pool and resets the transition slot, so everything below runs after it
 	BuildRuntimeAnimators();
 
 	if (!PreviousPoseName.IsNone())
@@ -659,11 +674,25 @@ void UWeaponAnimComponent::LoadAnimDefinition()
 		{
 			ActivePoseIndex = RestoredIndex;
 			TargetPoseIndex = RestoredIndex;
-			PoseTransitionAlpha = 1.f;
-			bIsTransitioning = false;
-			TransitionFromTransform = FTransform::Identity;
-			TransitionFromAnchorDisplacement = FVector::ZeroVector;
 		}
+	}
+
+	// Same transition slot as SetTargetPose: only the target and the duration differ. A duration
+	// that is not greater than eps (0, negative or NaN) is an instant switch, so a NaN never
+	// poisons the alpha for the rest of the session.
+	if (LerpTime > KINDA_SMALL_NUMBER)
+	{
+		TransitionFromTransform = SnapshotTransform;
+		TransitionFromAnchorDisplacement = SnapshotAnchorDisplacement;
+		PoseTransitionAlpha = 0.f;
+		PoseTransitionRate = 1.f / LerpTime;
+		bIsTransitioning = true;
+	}
+	else
+	{
+		// Instant switch: the output goes straight to the new profile on the next tick
+		PoseTransitionAlpha = 1.f;
+		bIsTransitioning = false;
 	}
 }
 
