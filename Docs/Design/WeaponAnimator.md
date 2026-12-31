@@ -839,9 +839,10 @@ Rotation = Sample.Rotation      // 曲线值直接是度
 | --- | --- |
 | LegacyEaseOut | `FMath::InterpEaseOut(Current, Target, Clamp(dt * Rate, 0, 1), 2.f)`，与现有 `Lerp(Current, Target, 1 - (1 - a)²)` 等价 |
 | InterpTo | `FMath::FInterpTo` / `VInterpTo` / `RInterpTo` |
+| SpringDamper | `FMath::SpringDamperSmoothing(Value, Rate = 0, Target, 0, dt, SmoothingTime / e, DampingRatio)` + BlendSpace 的 Min-Max clamp / wrap / MaxSpeed；**每次调用都从零速度起步**（driver 不存速度） |
 | Curve | `FRichCurve::Eval(CurrentValue, 0.f) * dt`（`FRuntimeFloatCurve`，无关键帧时返回传入的默认值；关键帧区间外按外推模式，默认 Constant） |
 
-引擎里**没有**“策划可选模式 + 多态参数 + 统一调用形状”这层封装 —— 这正是 driver 要补的。**二阶滤波不进 driver**：`SpringDamperSmoothing` / `SpringMath` / Kismet 的 `FloatSpringInterp` 等都需要跨帧速度（甚至 `PrevError`）状态，与 driver 的纯函数签名（只收 params + 当前值 + 目标值）冲突；Handlagging / BSSpringDamper 保留各自的逐轴状态。
+引擎里**没有**“策划可选模式 + 多态参数 + 统一调用形状”这层封装 —— 这正是 driver 要补的。**带跨帧状态的二阶滤波不进 driver**：`SpringMath` / Kismet 的 `FloatSpringInterp` / Handlagging / BSSpringDamper 都要跨帧携带速度（甚至 `PrevError`），由它们自己持有；driver 的 Spring 模式只做**从静止起步的一步**（见“边界语义”）。
 
 ## 类型
 
@@ -873,6 +874,35 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveInterpParams : public FWeaponDriveParams
 };
 
 USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParamsBase
+{
+    GENERATED_BODY()
+    /** SpringDamper 平滑时间（秒，BlendSpace "Smoothing Time"）；传给弹簧时除以 e；<= 0 直接返回 Target */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
+    float SmoothingTime = 0.5f;
+
+    /** 1 = 临界阻尼，< 1 在单步内会过冲；对应 FInterpolationParameter::DampingRatio */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
+    float DampingRatio = 0.5f;
+
+    /** 输出下限（driver 值单位；默认视为不限幅） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    float Min = -100000.f;
+
+    /** 输出上限（driver 值单位；默认视为不限幅） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    float Max = 100000.f;
+
+    /** 是否按 Min/Max 环绕而非 clamp（FBlendParameter::bWrapInput） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    bool bWrapInput = false;
+
+    /** 每秒最大变化速度（driver 值单位/秒）；0 = 不限速（FInterpolationParameter::MaxSpeed） */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
+    float MaxSpeed = 0.f;
+};
+
+USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponDriveCurveParams : public FWeaponDriveParamsBase
 {
     GENERATED_BODY()
@@ -899,7 +929,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 - **分量顺序**：位移是 X / Y / Z；旋转是 **Pitch / Yaw / Roll**（`FRotator` 构造参数顺序）。
 
 - **分发按 `Params.GetScriptStruct()` 指针比较**（不另设 Mode 枚举 / 函数指针）：模式 = params 类型，编辑器里是一个 struct 类型下拉，“Mode 说一种、字段却是另一种”这种非法组合不可表示；空 / 未知类型 ⇒ **返回 Current（值不变）**。
-- **纯函数，driver 不持有任何状态**：没有 channel、没有速度、没有初始化标记；调用方自己保存当前值并把结果写回去。**二阶滤波（弹簧）因此不能进 driver** —— 它必须跨帧携带速度。
+- **纯函数，driver 不持有任何状态**：没有 channel、没有速度、没有初始化标记；调用方自己保存当前值并把结果写回去。Spring 模式因此只能是**从静止起步的一步**：它仍然给出阻尼弹簧式的逼近（`DampingRatio < 1` 时单步内可以过冲），但没有跨帧动量，过冲后不会像有状态滤波器那样回摆；需要真二阶效果的地方由 animator 自己持有速度。
 - **参数每调用传**：driver 不缓存配置，所以“每帧在两套参数间插值”（Handlagging 那种做法）将来也能直接用。
 - **默认值归属**：每个 animator params 的构造函数里 `InitializeAs<具体类型>()` 填默认（照抄 `AssociatedAnimatorClass` 在 params 构造函数里写死的做法），字段默认值写在各自 struct 的成员初始化器里。
 
@@ -910,7 +940,10 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | LegacyEaseOut | alpha = 0 ⇒ Current | 正常 Lerp | ⇒ Current | 逐分量 Lerp，不 normalize |
 | InterpTo（float / vector） | `Dist * Clamp(dt * Rate, 0, 1) = 0` ⇒ Current | 跳 **Target** | 跳 **Target** | — |
 | InterpTo（rotator） | 显式 `dt == 0` ⇒ **Current** | `Current == Target` ⇒ Current；delta 近似 0 ⇒ Target | 跳 Target | delta `GetNormalized()`、结果 `GetNormalized()` |
+| SpringDamper | `dt <= small` ⇒ **Current**（环绕除外） | 从零速度走一步，照常积分 | `SmoothingTime <= 0` ⇒ **Target** | 按三个分量分别处理，各自起步，不 normalize |
 | Curve | `采样 * 0 = 0` ⇒ Current | 步长被钳到剩余距离 ⇒ 恰好落在 Target | — | 按三个分量分别处理，各自采样自己的当前值，不 normalize |
+
+**Spring 模式的步长**：`SmoothingTime <= 0` ⇒ 直接返回 Target；否则 `Value = Current`、`Rate = 0` 走一次 `SpringDamperSmoothing(..., SmoothingTime / e, DampingRatio)`，再按 `MaxSpeed` 限制本步变化、按 `Min` / `Max` clamp（`bWrapInput` 时改为先把 Current 环绕到 `Target ± (Max - Min) / 2` 且不 clamp）。**每次调用都从零速度起步** —— driver 不存速度，所以没有跨帧动量：`DampingRatio < 1` 的过冲只发生在单步内，过冲后不会回摆；BlendSpace 的“首次更新吸附 Target”也不存在（无状态可判断）。
 
 **Curve 模式的步长**：`Step = RateCurve(CurrentValue) * dt`，`Current > Target` 时取反；结果钳到 `[min(Current, Target), max(Current, Target)]` —— 步长只看曲线在当前值处的采样、不看剩余距离，不钳的话步长大于剩余距离时会越过目标并在两侧来回跳。曲线采样为负时会被同一个区间钳制吃掉（等价于停住），不会跑飞。横轴是**带符号的当前值**：恢复到 0 时横轴从起始值走到 0，很适合「离 0 越远越快 / 越慢」；当前值为负时走曲线负半轴（前向外推默认 Constant = 第一个关键帧的值），需要对称就把曲线画成偶函数或把前向外推改成 Linear。显式欧拉，轨迹随 dt 变化，不是帧率无关。
 
@@ -919,12 +952,12 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 ## 不纳入范围
 
 - **Handlagging / BSSpringDamper**：它们是二阶滤波器，职责是逐位复刻引擎 / BS 资产行为（`FloatSpringInterp` 的 stiffness / damping / mass / clamp / initialize-from-target、release 进度在两套参数间插值、固定 1/120 s 子步、`SpringDamperSmoothing` + MaxSpeed / Min-Max / wrap）。包进 driver 要么丢保真度，要么把 driver 变成物理库。
-- **弹簧驱动（`FWeaponDriveSpringParams`）**：已删除。二阶滤波必须跨帧携带速度（以及 BlendSpace 的首次吸附 / Min-Max clamp / wrap / MaxSpeed），与 driver 的纯函数签名（只收 params + 当前值 + 目标值）直接冲突 —— 曾经用 `FWeaponDriveChannel { Value, Velocity, bSpringInitialized }` 绕过，等于把状态搬到了 driver 外面，与“无状态”约定不符。需要二阶效果的地方由 animator 自己持有状态。
+- **带跨帧速度的弹簧**：driver 的 Spring 模式只做“从静止起步的一步”（见上）；真正的二阶滤波（跨帧速度 / `PrevError` / 首次吸附）不封装进 driver，需要的 animator 自己持有状态。
 - **Kick 的曲线播放阶段**：形状来自曲线表。
 
 ## 迁移顺序
 
-1. 落地 driver + 三个 params struct + 文档；`UWeaponAnimatorBase::ComputeInterpAlpha` 改成一行转发（公式单一归属），**不动任何 animator**。
+1. 落地 driver + 四个 params struct + 文档；`UWeaponAnimatorBase::ComputeInterpAlpha` 改成一行转发（公式单一归属），**不动任何 animator**。
 2. 逐个替换（每个是 1~2 行 + params 里把 `float XxxRate` 换成 `TInstancedStruct<FWeaponDriveParamsBase>`，默认填回现有 rate 与现有模式）：Kick 恢复分支 ✅ → Gradual（构建 + 恢复）→ Tilt → Jump → Bob → **Sway ✅**（`float SwayInterpolationRate` → `TInstancedStruct<FWeaponDriveParamsBase> SwayDrive`，默认 `FWeaponDriveInterpParams`，rate 5 = 原 `SwayInterpolationRate`）→ MovementOffset。
 3. 全部迁完后删掉基类的 `ComputeInterpAlpha`。
 4. 验证：三种模式分别与现有公式逐位对比（含 `dt = 0`、距离极小、`Rate <= 0`、旋转 normalize 四类边界）。

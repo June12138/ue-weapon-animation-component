@@ -8,6 +8,58 @@
 namespace
 {
 	/**
+	 * One BlendSpace-style spring step, started from rest because the driver keeps no velocity.
+	 *
+	 * SmoothingTime is divided by e before it reaches the spring, Min/Max clamp (or wrap) the
+	 * value and MaxSpeed limits the change, exactly like FFIRFilterTimeBased. The rate starts at
+	 * zero on every call, so there is no momentum carried from frame to frame: the value eases
+	 * towards the target like a damped spring, but it does not swing back after an overshoot the
+	 * way a stateful filter would.
+	 */
+	float DriveSpring(float Current, float Target, float DeltaTime, const FWeaponDriveSpringParams& SpringParams)
+	{
+		const float SmoothingTime = SpringParams.SmoothingTime;
+
+		// FFIRFilterTimeBased: WindowDuration <= 0 outputs the input unchanged.
+		if (SmoothingTime <= 0.f)
+		{
+			return Target;
+		}
+
+		// BlendSpace wraps the current value before the delta check.
+		const float Range = SpringParams.Max - SpringParams.Min;
+		if (SpringParams.bWrapInput && Range > 0.f)
+		{
+			const float HalfRange = Range * 0.5f;
+			Current = FMath::Wrap(Current, Target - HalfRange, Target + HalfRange);
+		}
+
+		// DeltaTime <= small returns the previous output.
+		if (!(DeltaTime > UE_KINDA_SMALL_NUMBER))
+		{
+			return Current;
+		}
+
+		float Value = Current;
+		float Rate = 0.f;
+		FMath::SpringDamperSmoothing(Value, Rate, Target, 0.f, DeltaTime,
+		                             SmoothingTime / UE_EULERS_NUMBER, SpringParams.DampingRatio);
+
+		if (SpringParams.MaxSpeed > 0.f)
+		{
+			Value = FMath::Clamp(Value, Current - SpringParams.MaxSpeed * DeltaTime, Current + SpringParams.MaxSpeed * DeltaTime);
+		}
+
+		// BlendSpace clamps the spring output unless the axis wraps its input.
+		if (!SpringParams.bWrapInput)
+		{
+			Value = FMath::Clamp(Value, SpringParams.Min, SpringParams.Max);
+		}
+
+		return Value;
+	}
+
+	/**
 	 * Curve-driven step: the curve maps the current value to the change per second.
 	 *
 	 * The step is taken towards the target (negated when the current value is above it) and never
@@ -59,6 +111,11 @@ float FWeaponValueDriver::Drive(float Current, float Target, float DeltaTime,
 		return FMath::FInterpTo(Current, Target, DeltaTime, Rate);
 	}
 
+	if (Struct == FWeaponDriveSpringParams::StaticStruct())
+	{
+		return DriveSpring(Current, Target, DeltaTime, *Params.GetPtr<FWeaponDriveSpringParams>());
+	}
+
 	if (Struct == FWeaponDriveCurveParams::StaticStruct())
 	{
 		return DriveCurve(Current, Target, DeltaTime, *Params.GetPtr<FWeaponDriveCurveParams>());
@@ -89,9 +146,9 @@ FVector FWeaponValueDriver::Drive(const FVector& Current, const FVector& Target,
 		return FMath::VInterpTo(Current, Target, DeltaTime, Rate);
 	}
 
-	if (Struct == FWeaponDriveCurveParams::StaticStruct())
+	if (Struct == FWeaponDriveSpringParams::StaticStruct() || Struct == FWeaponDriveCurveParams::StaticStruct())
 	{
-		// The curve is sampled per component, so every component steps on its own
+		// Both modes step per component, so every component samples its own current value
 		return FVector(Drive(Current.X, Target.X, DeltaTime, Params),
 		               Drive(Current.Y, Target.Y, DeltaTime, Params),
 		               Drive(Current.Z, Target.Z, DeltaTime, Params));
@@ -121,7 +178,7 @@ FRotator FWeaponValueDriver::Drive(const FRotator& Current, const FRotator& Targ
 		return FMath::RInterpTo(Current, Target, DeltaTime, Rate);
 	}
 
-	if (Struct == FWeaponDriveCurveParams::StaticStruct())
+	if (Struct == FWeaponDriveSpringParams::StaticStruct() || Struct == FWeaponDriveCurveParams::StaticStruct())
 	{
 		return FRotator(Drive(static_cast<float>(Current.Pitch), static_cast<float>(Target.Pitch), DeltaTime, Params),
 		                Drive(static_cast<float>(Current.Yaw), static_cast<float>(Target.Yaw), DeltaTime, Params),

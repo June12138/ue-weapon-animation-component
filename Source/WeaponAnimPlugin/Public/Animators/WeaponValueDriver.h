@@ -42,6 +42,45 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveInterpParams : public FWeaponDriveParams
 };
 
 /**
+ * FMath::SpringDamperSmoothing filter matching UBlendSpace's SpringDamper path.
+ *
+ * The smoothing time is divided by e when it reaches the spring (the BlendSpace convention), and the
+ * output can be clamped / wrapped to Min/Max and limited by MaxSpeed exactly like
+ * FFIRFilterTimeBased. The driver keeps no velocity, so every call is one spring step started from
+ * rest: the value eases towards the target like a damped spring, but without the momentum a
+ * stateful filter would carry from frame to frame.
+ */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParamsBase
+{
+	GENERATED_BODY()
+
+	/** SpringDamper smoothing time in seconds (BlendSpace "Smoothing Time"); <= 0 returns the target */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
+	float SmoothingTime = 0.5f;
+
+	/** 1 = critically damped, below 1 overshoots within a single step; matches FInterpolationParameter::DampingRatio */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
+	float DampingRatio = 0.5f;
+
+	/** Lower output bound in driver value units; the default is effectively unbounded */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+	float Min = -100000.f;
+
+	/** Upper output bound in driver value units; the default is effectively unbounded */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+	float Max = 100000.f;
+
+	/** Wrap the input around Target +/- (Max - Min) / 2 instead of clamping the output (FBlendParameter::bWrapInput) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+	bool bWrapInput = false;
+
+	/** Maximum speed in value units per second; 0 = unlimited (FInterpolationParameter::MaxSpeed) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
+	float MaxSpeed = 0.f;
+};
+
+/**
  * Curve-driven rate: the curve maps the current value to the change per second.
  *
  * The step is RateCurve(CurrentValue) * DeltaTime, negated when the current value is above the
@@ -71,6 +110,9 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveCurveParams : public FWeaponDriveParamsB
  *
  *   FWeaponDriveLegacyEaseOutParams -> alpha = 1 - (1 - dt * Rate)^2, then a Lerp
  *   FWeaponDriveInterpParams        -> FMath::FInterpTo / VInterpTo / RInterpTo
+ *   FWeaponDriveSpringParams        -> FMath::SpringDamperSmoothing with BlendSpace semantics
+ *                                      (SmoothingTime / e, Min/Max clamp, optional wrap and
+ *                                      MaxSpeed), one step from rest, one component at a time
  *   FWeaponDriveCurveParams         -> RateCurve(Current) * dt towards the target (negated above
  *                                      it, never passing it), one component at a time
  *
