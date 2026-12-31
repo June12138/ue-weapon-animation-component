@@ -3,6 +3,8 @@
 
 #include "Animators/WeaponValueDriver.h"
 
+#include "Curves/RichCurve.h"
+
 namespace
 {
 	/**
@@ -84,6 +86,38 @@ namespace
 
 		return Channel.Value;
 	}
+
+	/**
+	 * Curve-driven step: the curve maps the current value to the change per second.
+	 *
+	 * The step is taken towards the target (negated when the current value is above it) and never
+	 * passes it, so the value approaches monotonically instead of ping-ponging around the target
+	 * when the step is larger than the remaining distance. A curve without keys evaluates to 0.
+	 */
+	float DriveCurve(FWeaponDriveChannel& Channel, float Target, float DeltaTime, const FWeaponDriveCurveParams& CurveParams)
+	{
+		float Step = 0.f;
+		if (const FRichCurve* RateCurve = CurveParams.RateCurve.GetRichCurveConst())
+		{
+			Step = RateCurve->Eval(Channel.Value, 0.f) * DeltaTime;
+		}
+
+		if (Channel.Value > Target)
+		{
+			Step = -Step;
+		}
+
+		// The step may overshoot the remaining distance; clamping into the interval between the
+		// current value and the target keeps the approach monotone and lands exactly on the target.
+		const float LowerBound = FMath::Min(Channel.Value, Target);
+		const float UpperBound = FMath::Max(Channel.Value, Target);
+
+		Channel.Velocity = 0.f;
+		Channel.bSpringInitialized = true;
+		Channel.Value = FMath::Clamp(Channel.Value + Step, LowerBound, UpperBound);
+
+		return Channel.Value;
+	}
 }
 
 float FWeaponValueDriver::ComputeLegacyAlpha(float DeltaTime, float Rate)
@@ -123,6 +157,13 @@ float FWeaponValueDriver::Drive(FWeaponDriveChannel& Channel, float Target, floa
 		const FWeaponDriveSpringParams* SpringParams = Params.GetPtr<FWeaponDriveSpringParams>();
 
 		return DriveSpring(Channel, Target, DeltaTime, *SpringParams);
+	}
+
+	if (Struct == FWeaponDriveCurveParams::StaticStruct())
+	{
+		const FWeaponDriveCurveParams* CurveParams = Params.GetPtr<FWeaponDriveCurveParams>();
+
+		return DriveCurve(Channel, Target, DeltaTime, *CurveParams);
 	}
 
 	// Empty or unknown params: the value stays where it is
@@ -165,6 +206,15 @@ FVector FWeaponValueDriver::Drive(FWeaponDriveChannel (&Channels)[3], const FVec
 		return GetVector(Channels);
 	}
 
+	if (Struct == FWeaponDriveCurveParams::StaticStruct())
+	{
+		// The curve is sampled per channel, so every channel steps on its own
+		Drive(Channels[0], Target.X, DeltaTime, Params);
+		Drive(Channels[1], Target.Y, DeltaTime, Params);
+		Drive(Channels[2], Target.Z, DeltaTime, Params);
+		return GetVector(Channels);
+	}
+
 	return Current;
 }
 
@@ -196,6 +246,14 @@ FRotator FWeaponValueDriver::Drive(FWeaponDriveChannel (&Channels)[3], const FRo
 	}
 
 	if (Struct == FWeaponDriveSpringParams::StaticStruct())
+	{
+		Drive(Channels[0], Target.Pitch, DeltaTime, Params);
+		Drive(Channels[1], Target.Yaw, DeltaTime, Params);
+		Drive(Channels[2], Target.Roll, DeltaTime, Params);
+		return GetRotator(Channels);
+	}
+
+	if (Struct == FWeaponDriveCurveParams::StaticStruct())
 	{
 		Drive(Channels[0], Target.Pitch, DeltaTime, Params);
 		Drive(Channels[1], Target.Yaw, DeltaTime, Params);

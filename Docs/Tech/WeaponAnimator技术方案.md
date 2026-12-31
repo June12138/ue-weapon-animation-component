@@ -1162,6 +1162,7 @@ protected:
 | `FMath::FInterpTo` | 同上（模板） | `InterpSpeed <= 0` ⇒ **Target**；`Square(Dist) < UE_SMALL_NUMBER` ⇒ **Target**；否则 `Current + Dist * Clamp(dt * InterpSpeed, 0, 1)`（`dt = 0` ⇒ **Current**） |
 | `FMath::VInterpTo` | `Core/Private/Math/UnrealMath.cpp` | 同上，阈值是 `Dist.SizeSquared() < UE_KINDA_SMALL_NUMBER` |
 | `FMath::RInterpTo` | 同上 | `dt == 0 \|\| Current == Target` ⇒ **Current**；`InterpSpeed <= 0` ⇒ Target；`Delta = (Target - Current).GetNormalized()`；`Delta.IsNearlyZero()` ⇒ Target；返回 `(Current + Delta * Clamp(...)).GetNormalized()` |
+| `FRichCurve::Eval(InTime, InDefaultValue = 0.f)` | `Engine/Classes/Curves/RealCurve.h`（`FRichCurve : FRealCurve`） | 无关键帧 ⇒ 返回传入的默认值；关键帧区间外按 `PreInfinityExtrap` / `PostInfinityExtrap`（`FRealCurve` 的 public 成员，默认 `RCCE_Constant`）；`FRuntimeFloatCurve::GetRichCurveConst()` 取内联或 `ExternalCurve` 的曲线 |
 
 **二阶**
 
@@ -1178,7 +1179,7 @@ protected:
 
 （完整代码骨架见设计文档“值驱动器 · 类型”。）
 
-- 照抄 animator 的 **params 半边**：`TInstancedStruct<FWeaponDriveParamsBase>` + 每模式一个 params struct（`FWeaponDriveLegacyEaseOutParams` / `FWeaponDriveInterpParams` / `FWeaponDriveSpringParams`）。基类只做类型约束，不放共享 helper。
+- 照抄 animator 的 **params 半边**：`TInstancedStruct<FWeaponDriveParamsBase>` + 每模式一个 params struct（`FWeaponDriveLegacyEaseOutParams` / `FWeaponDriveInterpParams` / `FWeaponDriveSpringParams` / `FWeaponDriveCurveParams`）。基类只做类型约束，不放共享 helper。
 - **不要 UObject 半边**：driver 无状态、不需要虚分发、不需要 GC 保活，所以逻辑是普通 `struct` + `static`（与 `ImplicitConventions`“无状态可复用行为放函数库 / 工具”一致）。
 - **统一入口**：`FWeaponDriveChannel { float Value; float Velocity; bool bSpringInitialized; }` 由调用方持有（一个自由度一个），所有模式都走 `Drive`；弹簧要的速度就在 channel 里，不存在“配了弹簧但没传速度”的调用形状错误。
 - **分发按 `Params.GetScriptStruct()` 指针比较**，不另设 Mode 枚举 / 函数指针：
@@ -1188,6 +1189,7 @@ const UScriptStruct* Struct = Params.GetScriptStruct();
 if (Struct == FWeaponDriveLegacyEaseOutParams::StaticStruct())      { /* 显式 Square + Lerp */ }
 else if (Struct == FWeaponDriveInterpParams::StaticStruct())        { /* FInterpTo / VInterpTo / RInterpTo */ }
 else if (Struct == FWeaponDriveSpringParams::StaticStruct())        { /* SpringDamperSmoothing，逐通道 */ }
+else if (Struct == FWeaponDriveCurveParams::StaticStruct())         { /* RateCurve(当前值) * dt，逐通道 */ }
 else { /* 空 / 未知类型：返回 Current，状态不动 */ }
 ```
 
@@ -1203,6 +1205,11 @@ else { /* 空 / 未知类型：返回 Current，状态不动 */ }
 - **空 / 未知 params**（`GetScriptStruct() == nullptr` 或不认识）：返回 Current、状态不动（策划配置错误，不静默降级到别的模式）。
 - **弹簧状态**：一阶模式不读 `Velocity`，并把它清零（避免切回弹簧模式时带着陈旧速度）；同时把 `bSpringInitialized` 置为 true（显式值可作为弹簧起点）。
 - **clamp / wrap / MaxSpeed / 首次初始化**：已并入 `FWeaponDriveSpringParams` 分支，与 BlendSpace `FFIRFilterTimeBased` 的 SpringDamper 分支对齐；`dt <= small` 返回上次 Value，首次有效更新直接吸附 Target，`Min/Max` 默认给出宽范围（视为不限幅）。
+- **Curve 模式**（`FWeaponDriveCurveParams::RateCurve`，`FRuntimeFloatCurve`）：`Step = RateCurve(CurrentValue) * dt`，`Current > Target` 时取反，结果钳到 `[min(Current, Target), max(Current, Target)]`。
+  - **步长不越过目标**：步长只看曲线在当前值处的采样、不看剩余距离，不钳的话步长大于剩余距离时会越过目标并在两侧来回跳（曲线在目标附近仍有速率时永不收敛）；钳制后单调逼近、恰好落在 Target。
+  - **横轴是带符号的当前值**（不是到目标的距离）：恢复到 0 时横轴从起始值走到 0；当前值为负时走曲线负半轴（前向外推默认 `RCCE_Constant` = 第一个关键帧的值），要对称就画偶函数或把前向外推改成 Linear。
+  - **边界**：`dt <= 0` ⇒ 不动；曲线无关键帧 / `GetRichCurveConst()` 为空 ⇒ 采样 0 ⇒ 不动（不静默跳目标）；采样为负会被区间钳制吃掉（等价于停住），不会跑飞；逐通道标量处理（与 Spring 一样），旋转不 normalize；`Velocity` 清零、`bSpringInitialized` 置 true。
+  - **不是帧率无关**：显式欧拉，轨迹随 dt 变化。
 
 ### 4.7.5 不纳入范围
 

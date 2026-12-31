@@ -842,6 +842,7 @@ Rotation = Sample.Rotation      // 曲线值直接是度
 | LegacyEaseOut | `FMath::InterpEaseOut(Current, Target, Clamp(dt * Rate, 0, 1), 2.f)`，与现有 `Lerp(Current, Target, 1 - (1 - a)²)` 等价 |
 | InterpTo | `FMath::FInterpTo` / `VInterpTo` / `RInterpTo` |
 | SpringDamper | `FMath::SpringDamperSmoothing(Value, Velocity, Target, 0, dt, SmoothingTime / e, DampingRatio)` + BlendSpace 的首次吸附 / Min-Max clamp / wrap / MaxSpeed |
+| Curve | `FRichCurve::Eval(CurrentValue, 0.f) * dt`（`FRuntimeFloatCurve`，无关键帧时返回传入的默认值；关键帧区间外按外推模式，默认 Constant） |
 
 引擎里**没有**“策划可选模式 + 多态参数 + 统一状态”这层封装 —— 这正是 driver 要补的。引擎另有 `SpringMath`（`Core/Public/Math/SpringMath.h`：CriticalSpringDamper / CriticalDecay / VelocitySpringDamper + half-life / strength 参数化）和 Kismet 的 `FloatSpringInterp` / `VectorSpringInterp` / `QuaternionSpringInterp`（状态是 `FFloatSpringState` 等，形状与 `{Value, Velocity}` 不同），v1 都不纳入。
 
@@ -903,6 +904,15 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParams
     float MaxSpeed = 0.f;
 };
 
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponDriveCurveParams : public FWeaponDriveParamsBase
+{
+    GENERATED_BODY()
+    /** 每秒变化量关于「当前值」的曲线：横轴 = 当前值（带符号，不是到目标的距离），纵轴 = 每秒变化量（driver 值单位/秒）；无关键帧 = 不动 */
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+    FRuntimeFloatCurve RateCurve;
+};
+
 /** 调用方持有的运行时状态，一个自由度一个；一阶模式不读它并把它清零 */
 struct FWeaponDriveChannel
 {
@@ -947,6 +957,9 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | InterpTo（float / vector） | `Dist * Clamp(dt * Rate, 0, 1) = 0` ⇒ Current | 跳 **Target** | 跳 **Target** | — |
 | InterpTo（rotator） | 显式 `dt == 0` ⇒ **Current** | `Current == Target` ⇒ Current；delta 近似 0 ⇒ Target | 跳 Target | delta `GetNormalized()`、结果 `GetNormalized()` |
 | SpringDamper | `dt <= small` 返回上次 Value（值与速度都不变） | 照常积分 | — | 按三个标量通道处理；首次有效更新直接吸附到 Target |
+| Curve | `采样 * 0 = 0` ⇒ Current | 步长被钳到剩余距离 ⇒ 恰好落在 Target | — | 按三个标量通道处理，各自采样自己的当前值，不 normalize |
+
+**Curve 模式的步长**：`Step = RateCurve(CurrentValue) * dt`，`Current > Target` 时取反；结果钳到 `[min(Current, Target), max(Current, Target)]` —— 步长只看曲线在当前值处的采样、不看剩余距离，不钳的话步长大于剩余距离时会越过目标并在两侧来回跳。曲线采样为负时会被同一个区间钳制吃掉（等价于停住），不会跑飞。横轴是**带符号的当前值**：恢复到 0 时横轴从起始值走到 0，很适合「离 0 越远越快 / 越慢」；当前值为负时走曲线负半轴（前向外推默认 Constant = 第一个关键帧的值），需要对称就把曲线画成偶函数或把前向外推改成 Linear。显式欧拉，轨迹随 dt 变化，不是帧率无关。
 
 > LegacyEaseOut **实现为显式 `1 - Square(1 - Alpha)`**（不是 `FMath::InterpEaseOut`，后者内部走 `Pow(1 - Alpha, 2)`，不保证与 `Square` 逐位一致）；行为优先于“用现成 API”，公式由 `FWeaponValueDriver::ComputeLegacyAlpha` 独占。
 
@@ -958,7 +971,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 
 ## 迁移顺序
 
-1. 落地 driver + 三个 params struct + 文档；`UWeaponAnimatorBase::ComputeInterpAlpha` 改成一行转发（公式单一归属），**不动任何 animator**。
+1. 落地 driver + 四个 params struct + 文档；`UWeaponAnimatorBase::ComputeInterpAlpha` 改成一行转发（公式单一归属），**不动任何 animator**。
 2. 逐个替换（每个是 1~2 行 + params 里把 `float XxxRate` 换成 `TInstancedStruct<FWeaponDriveParamsBase>`，默认填回现有 rate 与现有模式）：Kick 恢复分支 ✅ → Gradual（构建 + 恢复）→ Tilt → Jump → Bob → **Sway ✅**（`float SwayInterpolationRate` → `TInstancedStruct<FWeaponDriveParamsBase> SwayDrive`，默认 `FWeaponDriveInterpParams`，rate 5 = 原 `SwayInterpolationRate`）→ MovementOffset。
 3. 全部迁完后删掉基类的 `ComputeInterpAlpha`。
 4. 验证：三种模式分别与现有公式逐位对比（含 `dt = 0`、距离极小、`Rate <= 0`、旋转 normalize 四类边界）。

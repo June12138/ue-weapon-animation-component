@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Curves/CurveFloat.h"
 #include "StructUtils/InstancedStruct.h"
 #include "WeaponValueDriver.generated.h"
 
@@ -78,6 +79,24 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParams
 };
 
 /**
+ * Curve-driven rate: the curve maps the current value to the change per second.
+ *
+ * The step is RateCurve(CurrentValue) * DeltaTime, negated when the current value is above the
+ * target, and it never passes the target. The horizontal axis is the current value itself (signed,
+ * not the distance to the target), the vertical axis is the change per second in driver value
+ * units. A curve without keys evaluates to 0, so the value stays where it is.
+ */
+USTRUCT(BlueprintType)
+struct WEAPONANIMPLUGIN_API FWeaponDriveCurveParams : public FWeaponDriveParamsBase
+{
+	GENERATED_BODY()
+
+	/** Change per second as a function of the current value; sampled once per channel per frame */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+	FRuntimeFloatCurve RateCurve;
+};
+
+/**
  * Runtime state of one degree of freedom, owned by the caller.
  *
  * The first-order modes only write Value and reset Velocity, so switching to the spring mode never
@@ -107,6 +126,8 @@ struct FWeaponDriveChannel
  *   FWeaponDriveSpringParams        -> FMath::SpringDamperSmoothing with BlendSpace semantics
  *                                      (SmoothingTime / e, first-update snap, Min/Max clamp,
  *                                      optional wrap and MaxSpeed), one scalar channel at a time
+ *   FWeaponDriveCurveParams         -> RateCurve(CurrentValue) * dt towards the target (negated
+ *                                      above it, never passing it), one scalar channel at a time
  *
  * Empty or unknown params leave every channel untouched and return the current value.
  */
