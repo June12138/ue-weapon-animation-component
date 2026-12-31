@@ -105,14 +105,6 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
 	void LoadAnimDefinition(UWeaponAnimDefinition* Definition = nullptr, float LerpTime = 0.f);
 
-	/**
-	 * Clears every animator's runtime state (recoil kick, bob phase, jump phase, smoothed
-	 * offsets) without rebuilding the animators. Use on respawn / reload; use
-	 * LoadAnimDefinition when the pool or pose list itself changed.
-	 */
-	UFUNCTION(BlueprintCallable, Category = "WeaponAnim")
-	void ResetAnimatorStates();
-
 	/** False until BeginPlay / LoadAnimDefinition has built the runtime animators */
 	UFUNCTION(BlueprintPure, Category = "WeaponAnim")
 	bool IsInitialized() const { return bAnimatorsBuilt; }

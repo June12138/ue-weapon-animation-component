@@ -59,21 +59,14 @@ public:
 	UFUNCTION(BlueprintCallable)
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec);
 
-	/**
-	 * Clears this animator's runtime state (kick, phase, smoothed offsets) and leaves the params
-	 * alone. Called by UWeaponAnimComponent::ResetAnimatorStates on respawn / reload.
-	 * Subclasses override and must call Super::ResetState.
-	 */
-	virtual void ResetState();
-
 protected:
 	/**
 	 * False mutes this animator: the subclass still runs every frame (its state keeps integrating and
 	 * its events keep arriving) but the base drops the contribution and returns identity.
 	 *
 	 * Read from FWeaponAnimatorParamsBase::bActive at Init, so it is authored in the config asset;
-	 * ResetState leaves it alone, and an animator that is switched back on continues from the state
-	 * it kept integrating, so nothing pops and no stale kick is replayed.
+	 * an animator that is switched back on continues from the state it kept integrating, so nothing
+	 * pops and no stale kick is replayed.
 	 */
 	bool bActive = true;
 

@@ -60,7 +60,7 @@ Source/WeaponAnimPlugin/
     Config/WeaponAnimDefinition.h  数据资产与配置结构（池条目 / Pose / Layer / 锚点）
     Config/WeaponAnimatorParams.h  配置基类
     Animators/
-      WeaponAnimatorBase.h         动画效果基类（Evaluate / Init / ResetState）
+      WeaponAnimatorBase.h         动画效果基类（Evaluate / Init）
       WeaponAnimatorInterfaces.h   事件能力接口（Fire / Jump / Tilt）
       WeaponAnimEvalSpec.h         每帧共享求值上下文
       Weapon*.h                    具体效果（Kick、Gradual、Bob、Sway 等）

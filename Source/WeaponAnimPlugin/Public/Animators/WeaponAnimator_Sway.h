@@ -114,7 +114,6 @@ class WEAPONANIMPLUGIN_API UWeaponAnimator_Sway : public UWeaponAnimatorBase
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
-	virtual void ResetState() override;
 
 protected:
 	UPROPERTY()

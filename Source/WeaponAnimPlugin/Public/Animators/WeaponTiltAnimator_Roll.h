@@ -43,7 +43,6 @@ class WEAPONANIMPLUGIN_API UWeaponTiltAnimator_Roll : public UWeaponAnimatorBase
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
-	virtual void ResetState() override;
 
 	/** IWeaponTiltAnimator */
 	virtual void OnTiltChanged(int32 Direction) override;

@@ -61,11 +61,3 @@ FTransform UWeaponFireAnimator_Gradual::Evaluate(const FWeaponAnimEvalSpec& Spec
 
 	return Super::Evaluate(Spec);
 }
-
-void UWeaponFireAnimator_Gradual::ResetState()
-{
-	Super::ResetState();
-
-	Alpha = 0.f;
-	AccumulateTimeLeft = 0.f;
-}

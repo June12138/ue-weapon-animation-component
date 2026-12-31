@@ -200,7 +200,6 @@ Component.Tick
 **其他约定**：
 
 - 旧 animator 全部失效：`FindAnimatorsByClass` 的返回引用必须重新查询（与今天一致）；事件（`Fire` / `Jump*` / `SetTilt`）从加载那一刻起只发给**新池**；
-- `ResetAnimatorStates()` 不重建 animator，也不参与过渡槽（沿用今天语义）；
 - 过渡本身零额外开销（复用现有槽与 `BlendTransforms`）；`LoadAnimDefinition` 本身仍是**非热路径**（重建 M 个 animator + 值拷贝），不要每帧调用。
 
 ### 调试绘制（AttachDebugger）
@@ -622,8 +621,7 @@ return Output;
 | 方法 | 说明 |
 | --- | --- |
 | `Evaluate(Spec)` | 每帧入口（每 Animator 每帧恰好一次，由 `EvaluateAnimators` 调用）。子类重写写出未矫正的 `Output`，末尾调用 `Super::Evaluate(Spec)`，由基类强制 Scale = 1 后返回**本层原始 `FTransform`**（支点矫正由组件施加）。**破坏性变更**：直接调它拿“最终武器变换”的蓝图会拿到未矫正的值 |
-| `Init(Params)` | 加载期由组件调用：接收 `const TInstancedStruct<FWeaponAnimatorParamsBase>&`，基类只读 `bActive`；子类取 `GetPtr<具体Params>()` 并**存一份值副本**作为只读数据源（不持有指针，避免依赖池数组生命周期） |
-| `ResetState()` | 清空运行时状态（kick / 相位 / 平滑缓存），不动 params。子类重写必须先调 `Super::ResetState()`。由组件 `ResetAnimatorStates()` 统一调用（重生 / 换弹） |
+| `Init(Params)` | 加载期由组件调用：接收 `const TInstancedStruct<FWeaponAnimatorParamsBase>&`，基类只读 `bActive`；子类取 `GetPtr<具体Params>()` 并**存一份值副本**作为只读数据源（不持有指针，避免依赖池数组生命周期）。**没有 `ResetState()`**：运行时状态只随池的重建（`LoadAnimDefinition`）丢弃 |
 | `SampleCurveTransform(CurveTable, Time, RawLocation, RawRotation, bTimeIsNormalized, bValueIsNormalized)` | **读表函数**（两个轴标志独立）：`bTimeIsNormalized`（横轴）= true 时 `Time` 是归一化值并 clamp 到 [0,1]，false 时是原始值（秒 / 原始距离）；`bValueIsNormalized`（纵轴）= true（默认）时曲线值是归一化形状系数、输出 = `Raw × 曲线值`，false 时曲线值直接作为 cm / 度输出（忽略 Raw）。没有曲线表：纵轴归一化模式返回 Raw，绝对模式返回 Identity；缺行：归一化模式保留 Raw，绝对模式输出 0 |
 
 > 类标记是 `UCLASS(Abstract, Blueprintable)`。**不需要 `EditInlineNew` / `DefaultToInstanced`**：animator 由 `NewObject` 创建、存在 `TArray<TObjectPtr<>>` 里，从不内联进属性。
@@ -631,7 +629,7 @@ return Output;
 
 > **基类不声明任何事件函数**。需要响应事件的 Animator 实现下节的能力接口。基类的职责只有“求值并输出一份变换”。
 
-> **`bActive`（默认 `true`）= 池条目级静音开关**：配在 **`FWeaponAnimatorParamsBase::bActive`**（DA / 组件内联池的 params 上可编辑），基类 `Init` 读一次存到 animator 上。关掉后基类 `Evaluate` 仍然照常跑（子类状态继续积分、事件照收），只是把贡献丢掉、返回 identity。identity 在链式合成与支点数学里天然是 no-op（`L=0`、`Q=I` ⇒ `Location = 0 + Pivot − Pivot = 0`），对全局 `D` 的累加量也是 0（不需要特殊分支）；所以组件不需要额外几何分支。它是**关掉某个效果**用的，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。**与 layer 的 `bEnabled` 的分工**：`bActive` 关的是「这个效果整体」（所有 Pose 一起），`bEnabled` 关的是「这个 Pose 的这一层」；两者都只是 identity 层，mute 永远不停积分、不停事件。
+> **`bActive`（默认 `true`）= 池条目级静音开关**：配在 **`FWeaponAnimatorParamsBase::bActive`**（DA / 组件内联池的 params 上可编辑），基类 `Init` 读一次存到 animator 上。关掉后基类 `Evaluate` 仍然照常跑（子类状态继续积分、事件照收），只是把贡献丢掉、返回 identity。identity 在链式合成与支点数学里天然是 no-op（`L=0`、`Q=I` ⇒ `Location = 0 + Pivot − Pivot = 0`），对全局 `D` 的累加量也是 0（不需要特殊分支）；所以组件不需要额外几何分支。它是**关掉某个效果**用的，不做运行时切换：重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。**与 layer 的 `bEnabled` 的分工**：`bActive` 关的是「这个效果整体」（所有 Pose 一起），`bEnabled` 关的是「这个 Pose 的这一层」；两者都只是 identity 层，mute 永远不停积分、不停事件。
 
 ## 事件接口（能力接口）
 
@@ -664,7 +662,7 @@ return Output;
 
 | 类型 | 例子 | 驱动方式 |
 | --- | --- | --- |
-| 持续型 | Sway、Bob、MovementOffset | 每帧 `Evaluate`，状态连续；只由 `ResetState()` 显式重置 |
+| 持续型 | Sway、Bob、MovementOffset | 每帧 `Evaluate`，状态连续；运行时状态只随池重建（`LoadAnimDefinition`）丢弃 |
 | 事件型 | Kick / Gradual（`IWeaponFireAnimator`）、Jump（`IWeaponJumpAnimator`）、Tilt（`IWeaponTiltAnimator`） | 由全局事件触发，组件按接口缓存分发 |
 
 **相位必须积分，不能用 `Time × Frequency`**：Bob 的频率在 Idle / Move 两套 profile 之间连续插值，若相位写成 `Time × Frequency`，频率每帧变化 `dFreq` 就会让整个波形平移 `Time × dFreq`。`Time` 是自组件启动以来的累计秒数，开局 10 秒后 `dFreq = 0.01` 就是每帧 0.1 rad 的相位抖动，开局 1000 秒后是每帧 1 rad —— 玩家一起步/停步，Bob 就变成噪声。所以：
@@ -807,7 +805,7 @@ Rotation = Sample.Rotation      // 曲线值直接是度
 - **距离语义**：`Distance` 是原始 cm，clamp 到 `[0, MaxDistance]`（0 = 贴墙，MaxDistance = 无回缩；`NaN` 按无回缩处理）。无墙时调用方传 `>= MaxDistance` 即可。
 - **平滑**：`TargetDistance` 先经 `FWeaponValueDriver::Drive`（`FWeaponProximityParams::DistanceDrive`，默认 `FWeaponDriveInterpParams`）平滑为当前距离，再 `T = Clamp(CurrentDistance / MaxDistance, 0, 1)` 采样曲线；6 个自由度共用同一条过渡。
 - **曲线**：`ProximityCurveTable` 用 `SampleCurveTransform`（`bTimeIsNormalized = true`，`bValueIsNormalized = false`），行名仍 `X / Y / Z / Roll / Pitch / Yaw`；横轴是归一化距离，纵轴直接是 cm / 度。
-- **初始 / 重置**：`Init` 与 `ResetState` 都回到 `MaxDistance`（无障碍、无回缩）；`ResetAnimatorStates()` 后需要调用方重新给距离。
+- **初始**：`Init` 回到 `MaxDistance`（无障碍、无回缩）。
 - **重建后的旧引用**：按契约调用方不缓存查找结果，每次设置前重新 `FindAnimatorsByClass`；`LoadAnimDefinition` 重建后旧实例失去 `RuntimeAnimators` 引用，由 GC 正常回收。
 
 ---
@@ -990,7 +988,7 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | `AssociatedAnimatorClass` 序列化 | **已验证通过**：UHT 生成 `UScriptStruct::TCppStructOps<T>`，`Construct` 走 `::new (Dest) CppStruct()`（`Class.h`），`WithZeroConstructor` 默认 false，因此用户默认构造函数会跑。`FInstancedStruct::InitializeAs` 的两条路径（类型不匹配 → `Reset()` + `InitializeStruct`；类型匹配且无内存 → `ClearScriptStruct`）都会重新构造 ⇒ 编辑器里新增 params 会自动填上类 |
 | params struct 不能再 brace-init | 已踩坑：有基类/构造函数后不再是 aggregate；旧代码的 `{ a, b, c }` 需改为逐字段赋值 |
 | `TInstancedStruct` 与 `FInstancedStruct` | 已踩坑（5.8）：前者是 wrapper，不是后者子类；不能隐式转换。`Init` 参数直接写 `const TInstancedStruct<FWeaponAnimatorParamsBase>&` |
-| `LoadAnimDefinition` 调用时机 | **已实现（新增参数，待编译验证）**：`BeginPlay` 用 `LerpTime = 0` 调无参 `LoadAnimDefinition()` ⇒ 加载蓝图里配置的 `AnimDefinition`、**不插值**；换枪 / 换 DA 手动调 `LoadAnimDefinition(Definition, LerpTime)`（`nullptr` = 用已配置的那个，非空 = 写入 `AnimDefinition` 后加载），**当前 Pose 按名字保留**，旧 Animator 池 / Pose 池整体清空重建。需要保留 Animator 对象只清状态时用 `ResetAnimatorStates()`。改造后重建量从 N×M 降到 M |
+| `LoadAnimDefinition` 调用时机 | **已实现（新增参数，待编译验证）**：`BeginPlay` 用 `LerpTime = 0` 调无参 `LoadAnimDefinition()` ⇒ 加载蓝图里配置的 `AnimDefinition`、**不插值**；换枪 / 换 DA 手动调 `LoadAnimDefinition(Definition, LerpTime)`（`nullptr` = 用已配置的那个，非空 = 写入 `AnimDefinition` 后加载），**当前 Pose 按名字保留**，旧 Animator 池 / Pose 池整体清空重建。改造后重建量从 N×M 降到 M |
 | Definition 切换过渡 | **已实现（待编译 / 手算验证）**：`LoadAnimDefinition(Definition, LerpTime)` —— 目标 Definition 参数（`nullptr` = 用已配置 / 蓝图初始值；非空 = 写入 `AnimDefinition` 后加载）+ 线性过渡。**单一过渡槽**（与 `SetTargetPose` 共用 `TransitionFrom*` / `PoseTransitionAlpha` / `bIsTransitioning`）：快照 = 调用瞬间的最终输出，旧配置**整体丢弃、不再求值、不保留任何旧状态**，后续 Blend 只以快照为基准；目标 profile 从下一帧起实时求值；`LerpTime = 0`（或 `<= 0` / NaN）⇒ **不走插值直接瞬切**，首次加载用 `LerpTime = 0`；不引入第二层 Blend / 跨层冻结 / 首帧守卫；`D` 同 alpha 线性插值、端点精确，`Anchors` 表整体替换不参与 Blend。详见“Definition 切换（LoadAnimDefinition）”一节 |
 | 数据块改名 | TODO：`FWeapon*Struct` → `FWeapon*Profile`（改名会让旧 BP 资产的序列化数据失配） |
 | 事件族接口划分 | 已定：按能力族拆为 `IWeaponFireAnimator` / `IWeaponJumpAnimator` / `IWeaponTiltAnimator`，纯 native 接口，基类不声明事件 |

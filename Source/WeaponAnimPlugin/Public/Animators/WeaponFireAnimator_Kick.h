@@ -218,7 +218,6 @@ class WEAPONANIMPLUGIN_API UWeaponFireAnimator_Kick : public UWeaponAnimatorBase
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
-	virtual void ResetState() override;
 
 	/** IWeaponFireAnimator; see FWeaponKickAxisSampler::SampleValue for the direction contract */
 	virtual void OnFire(FVector2D RecoilDirection) override;

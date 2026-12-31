@@ -206,8 +206,3 @@ FTransform UWeaponAnimatorBase::Evaluate(const FWeaponAnimEvalSpec& Spec)
 
 	return Output;
 }
-
-void UWeaponAnimatorBase::ResetState()
-{
-	Output = FTransform::Identity;
-}

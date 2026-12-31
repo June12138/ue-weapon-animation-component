@@ -38,10 +38,3 @@ FTransform UWeaponAnimator_ControlPitchOffset::Evaluate(const FWeaponAnimEvalSpe
 	Output = FTransform(FRotator::ZeroRotator, Offset, FVector::OneVector);
 	return Super::Evaluate(Spec);
 }
-
-void UWeaponAnimator_ControlPitchOffset::ResetState()
-{
-	Super::ResetState();
-
-	CurrentPitch = 0.f;
-}

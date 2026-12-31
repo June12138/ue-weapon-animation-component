@@ -88,7 +88,6 @@ class WEAPONANIMPLUGIN_API UWeaponFireAnimator_Gradual : public UWeaponAnimatorB
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
-	virtual void ResetState() override;
 
 	/** IWeaponFireAnimator; the gradual offset is direction independent, so the direction is ignored */
 	virtual void OnFire(FVector2D RecoilDirection) override;

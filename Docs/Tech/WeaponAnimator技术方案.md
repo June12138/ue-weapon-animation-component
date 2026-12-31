@@ -36,7 +36,7 @@ UWeaponAnimComponent        —— 驱动池求值、按 Pose 链式合成、Pos
   │    └─ FWeaponPoseEntry         —— 姿态（struct：名字 + 层数组）
   │         └─ FWeaponPoseLayer      —— 层（struct：AnimatorName 引用 + bEnabled + AnchorName + bAnchorDisplacement）
   ├─ RuntimeAnimators       —— 运行时：TArray<TObjectPtr<UWeaponAnimatorBase>>，与池平行同序，加载时 NewObject 生成
-  │    └─ UWeaponAnimatorBase     —— 逻辑 + 运行时状态（Evaluate / Init / ResetState）
+  │    └─ UWeaponAnimatorBase     —— 逻辑 + 运行时状态（Evaluate / Init）
   │         ├─ Output（只产出原始变换；支点解析与矫正在组件 EvaluatePose 里完成）
   │         ├─ bActive（池条目级静音开关，默认 true；不读 Pose、不读 anchor）
   │         ├─ UWeaponAnimator_FixedDelta —— 基座（被某个 Pose 的第 0 层引用）
@@ -129,7 +129,6 @@ UWeaponAnimComponent        —— 驱动池求值、按 Pose 链式合成、Pos
 | 接口 | 说明 |
 | --- | --- |
 | `LoadAnimDefinition(Definition = nullptr, LerpTime = 0.f)` | **已实现（新增参数，待编译验证）**。`Definition == nullptr` ⇒ 用组件上已配置的 `AnimDefinition`（蓝图初始值）；非空 ⇒ 先写入 `AnimDefinition` 再加载（成为新的权威源）。从 DA 值拷贝 `Animators` / `Poses` / `Anchors`，**旧 Animator 池 / Pose 池整体清空重建**（旧配置不再求值、不保留任何旧状态），**按名字保留当前 Pose**；`LerpTime = 0` ⇒ **不走插值直接瞬切**；`> 0` ⇒ 把当前最终输出存进**同一个过渡槽**，在 `LerpTime` 内线性插值到新 profile 的实时输出（详见 §4.1） |
-| `ResetAnimatorStates()` | 只清空**池里**所有 animator 的运行时状态（`ResetState()`），不重建对象。重生 / 换弹用 |
 | `IsInitialized()` | animator 是否已构建；事件入口在此之前会丢弃事件并 Warning 一次 |
 | `SetTargetPose(PoseName, TransitionTime)` | 切换目标 Pose，**双冻结**当前最终输出（`OutputTransform` → `TransitionFromTransform`、`OutputAnchorDisplacement` → `TransitionFromAnchorDisplacement`），alpha 归零。与 `LoadAnimDefinition` 的 `LerpTime` 过渡**共用同一个过渡槽**（无第二层 Blend） |
 | `Fire()` / `JumpStart()` / `JumpMidAir()` / `JumpEnd()` / `SetTilt(Dir)` | 事件广播，遍历接口缓存（**池里每个条目一次**，与被多少 Pose 引用无关） |
@@ -719,7 +718,7 @@ return Output;
 - 每个**层**可引用不同锚点 ⇒ 「后坐绕肩 / Sway 绕握把 / ADS 绕瞄具」可并存。
 - 子类 override 写完 `Output` 后**仍然必须**在末尾 `Super::Evaluate(Spec)`（基类在那里强制 Scale = 1）；漏调会把缩放带进链式乘法。
 - `Scale3D` 统一强制为 1（刚性变换）：组件要对 `Outer` 做 `InverseTransformPosition`，非刚体变换会让支点解析失效。
-- **`bActive == false` = 池条目级静音**：基类 `Evaluate` 在收尾处把 `Output` 置 identity 并返回，子类照常跑完（状态继续积分、事件照收），组件侧不需要额外几何分支 —— identity 在链式合成与支点数学里是 no-op（`L=0`、`Q=I` ⇒ `Location = 0 + Pivot − Pivot = 0`），对全局 `D` 的累加量也是 0（无需特殊分支；即使位移开关 ON 也不改变 `D`）。开关配在 **`FWeaponAnimatorParamsBase::bActive`**（DA / 组件内联池的 params 上可编辑），基类 `Init` 读一次存到 animator 上；定位是**关掉某个效果**，不做运行时切换：`ResetState()` 不碰它，重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。**与 layer 的 `bEnabled` 的分工**：`bActive` 关的是「这个效果整体」（所有 Pose 一起），`bEnabled` 关的是「这个 Pose 的这一层」。
+- **`bActive == false` = 池条目级静音**：基类 `Evaluate` 在收尾处把 `Output` 置 identity 并返回，子类照常跑完（状态继续积分、事件照收），组件侧不需要额外几何分支 —— identity 在链式合成与支点数学里是 no-op（`L=0`、`Q=I` ⇒ `Location = 0 + Pivot − Pivot = 0`），对全局 `D` 的累加量也是 0（无需特殊分支；即使位移开关 ON 也不改变 `D`）。开关配在 **`FWeaponAnimatorParamsBase::bActive`**（DA / 组件内联池的 params 上可编辑），基类 `Init` 读一次存到 animator 上；定位是**关掉某个效果**，不做运行时切换：重新打开时从一直在积分的状态继续，不跳变、也不会凭空补播一次陈旧 kick。**与 layer 的 `bEnabled` 的分工**：`bActive` 关的是「这个效果整体」（所有 Pose 一起），`bEnabled` 关的是「这个 Pose 的这一层」。
 
 #### 接口
 
@@ -727,7 +726,6 @@ return Output;
 | --- | --- |
 | `Evaluate(Spec)` | 每帧入口（**每 Animator 每帧恰好一次**，由 `EvaluateAnimators` 调用；非 `const`：会写 `Output` 及子类内部状态）。子类写出未矫正的 `Output`，末尾调用 `Super::Evaluate(Spec)`，基类强制 Scale = 1 后返回**本层原始 `FTransform`**（支点矫正由组件施加）。**破坏性变更**：直接调它拿“最终武器变换”的蓝图会拿到未矫正的值 |
 | `Init(const TInstancedStruct<FWeaponAnimatorParamsBase>&)` | 加载期由组件调用。基类实现只读 `bActive`；子类 `GetPtr<具体Params>()` 后**存值副本**（`UPROPERTY() FWeaponXParams Params`）。不持指针，避免依赖池数组生命周期。子类 override 必须先调 `Super::Init` |
-| `ResetState()` | 清空运行时状态（kick / 相位 / 平滑缓存），不动 params。基类实现重置 `Output`；子类 override 必须先调 `Super::ResetState()`。由组件 `ResetAnimatorStates()` 统一调用（重生 / 换弹） |
 | `SampleCurveTransform(UCurveTable*, float, const FVector&, const FRotator&, bool, bool)` | **读表函数**（静态）：按固定行名 `X` / `Y` / `Z` / `Roll` / `Pitch` / `Yaw` 采样曲线。`bTimeIsNormalized` 描述横轴（`true` = 传入归一化值并 clamp 到 [0,1]，`false` = 原始值如秒 / 原始距离）；`bValueIsNormalized` 描述纵轴（`true` 默认 = 曲线值是形状系数，输出 = `原始值 × 曲线系数`；`false` = 曲线值直接作为 cm / 度输出，忽略 Raw） |
 
 > 没有 `FinalizeOutput()`：基类 `Evaluate` 里只剩“强制 Scale = 1”，没有拆出去的必要；支点数学整体在组件 `EvaluatePose` 里。
@@ -747,7 +745,7 @@ return Output;
 
 | 类型 | 例子 | 驱动 |
 | --- | --- | --- |
-| 持续型 | Sway、Bob、MovementOffset | 每帧 Evaluate，状态连续；只由 `ResetState()` 显式重置 |
+| 持续型 | Sway、Bob、MovementOffset | 每帧 Evaluate，状态连续；运行时状态只随池重建（`LoadAnimDefinition`）丢弃 |
 | 事件型 | Kick / Gradual / Jump / Tilt | 实现对应能力接口，由组件按接口缓存分发 |
 
 ### 3.5 事件能力接口
@@ -1015,7 +1013,7 @@ void UWeaponAnimComponent::Fire(FVector2D RecoilDirection)
 
 - **组件不再持有共享时钟**：`EvalSpec.Time` 字段已删除（Bob 改成相位积分后就没有消费者了）。
 - **相位连续型效果自己用 `DeltaTime` 积分相位**（见 4.5）。
-- 持续型 Animator 状态只由 `ResetState()` 显式重置；事件型 Animator 由事件驱动。
+- 持续型 Animator 的运行时状态只随池重建（`LoadAnimDefinition`）丢弃；事件型 Animator 由事件驱动。
 - **状态归属池条目**（本次改造）：相位 / 平滑缓存 / kick 残留都属于池条目那一份状态，不再是「每个 Pose 一份」。共享条目 ⇒ 共享状态。
 
 ### 4.4 输入获取
@@ -1310,7 +1308,6 @@ TArray<TInstancedStruct<T>>          (UPROPERTY，反射层视为 TArray<FInstan
 #### 内存约束
 
 - **`LoadAnimDefinition()` 不要高频调用**。每次调用会：丢掉 M 个旧 animator（变成垃圾，等下次 GC 才回收）+ 重建 M 个新 animator + 对 `Animators` 做一次值拷贝（M 次 `FMemory::Malloc` + `Free`，因为 `FInstancedStruct` 的拷贝构造函数是深拷贝）+ 重建 `RuntimePoses`。换枪时调一次没问题，每帧调就是垃圾洪水。（改造前是 N×M。）**新增的 `Definition` / `LerpTime` 参数不改变这一点**：过渡复用现有过渡槽（只是重建前后多读一次最终输出、之后走同一条 Blend），无新增状态、无对象分配，不把调用变便宜。
-- 只想清运行时状态时用 `ResetAnimatorStates()`，它不重建对象、不产生垃圾。
 - **事件缓存的顺序约束**：`FireAnimators` / `JumpAnimators` / `TiltAnimators` 是**接口裸指针**。`BuildRuntimeAnimators()` 必须**先清空缓存再释放 animator**（由 `ClearAnimatorCaches()` 保证），否则中间窗口里缓存指向已释放的对象。窗口内没有 GC、没有事件派发，所以旧顺序也不会立刻出事，但顺序错了就是在埋雷。
 - **`NewObject` 不能碰抽象类**：`UWeaponAnimatorBase` 是 `UCLASS(ABSTRACT)`，对抽象类 `NewObject` 在 Development 下是 `checkf` 硬崩（`UObjectGlobals.cpp` 的 `StaticAllocateObject`）。`BuildRuntimeAnimators` 已在 `NewObject` 之前挡掉抽象类。
 - **params 数据存了两份**：组件的 `Animators`（`TInstancedStruct`）+ 每个 animator 的 `UPROPERTY() Params`（普通 struct 副本）。改造后是 M 份而不是 N×M 份（4 pose × 6 animator ≈ 24 份 → 共享后按池条目数算），换来的是 animator 不依赖 `Animators` 数组的生命周期。
@@ -1426,8 +1423,6 @@ Definition 切换过渡（见 §4.1「Definition 过渡（复用同一个过渡�
 | `UWeaponTiltAnimator_Roll` | `IWeaponTiltAnimator::OnTiltChanged` | 方向由 gameplay 直接推入，Animator 内不再保留 toggle 逻辑；只输出武器变换（相机侧的事留给相机侧） |
 | `UWeaponAnimator_Proximity` | 外部 `SetProximityDistance`（`FindAnimatorsByClass`） | 贴墙回缩；曲线横轴归一化距离、纵轴绝对输出。**池化后**：每个池条目一个实例，调用方遍历全部返回实例 |
 
-所有 animator 都实现了 `ResetState()`。
-
 **默认值归属**：`FWeaponBobStruct` / `FWeaponSwayStruct` / `FWeaponFireKickStruct` / `FWeaponFireGradualStruct` 的默认值写在**自己的成员初始化器**里（Sway 每轴的 `Multiplier` / `Max` 在 `FWeaponSwayAxis` 的成员初始化器里，`FWeaponSwayStruct` 构造函数只映射各通道的 `Input` / `Output`、Yaw 反向与 Roll 关闭；Kick 的 6 个轴采样器默认值也在 `FWeaponFireKickStruct` 的成员初始化器里，采样器自身的默认值只是中性值）；params 构造函数只覆盖真正按 profile 不同的字段（Bob 只有 `MoveProfile`，因为 Idle / Move 本来就不同；Kick / Gradual / Sway params 构造函数只设 `AssociatedAnimatorClass` 与各自的 driver 类型（Kick 的 `LocationRecoverDrive` / `RotationRecoverDrive`、Gradual 的 `BuildDrive` / `RecoverDrive`、Sway 的 `SwayDrive`））。之前有过结构体自身默认与 params 构造函数默认值并存的两套真值 —— 已统一。
 
 `FWeaponAnimEvalSpec` 刻意保持很小，只有 `DeltaTime` / `ControlRotation` / `ControlRotationDelta` / `InputVector` / `AnimComponent`：状态类信息（站姿、开镜、型号预设）归 Pose（通过层引用与层配置表达），派生量（速度比、混合权重）由需要它的 Animator 自己算。
@@ -1446,7 +1441,7 @@ Definition 切换过渡（见 §4.1「Definition 过渡（复用同一个过渡�
 | 视角到最高 / 最低（俯仰 ±90°）时 Sway 异常 | **已修**：`ControlRotationDelta` 从 `FRotator` 分量相减改为相邻帧 Aim 朝向的四元数局部差（最短弧），避免万向锁下 Yaw / Roll 轴耦合；Sway 输出所在 aim 局部空间与实际旋转轴一致 |
 | Bob 相位噪声 | **已修**：相位改为 `DeltaTime` 积分 |
 | Kick 无恢复 / 渐进偏移被曲线 gate | **已修**：见上表；且已拆成 Kick / Gradual 两个 animator |
-| 换枪时丢 Pose 与状态 | **已修**：`LoadAnimDefinition` 按名字保留当前 Pose；需要保留对象只清状态时用 `ResetAnimatorStates()` |
+| 换枪时丢 Pose 与状态 | **已修**：`LoadAnimDefinition` 按名字保留当前 Pose（旧池整体重建，状态自然丢弃） |
 | 多个 Pose 配同一个效果要重复配置 / 重复求值 | **本次改造解决**：池化 + 层引用，同一效果配置一次、求值一次、状态一份 |
 | 编辑器预览 | **未实现**：`OnConstruction` 构建 + `bTickInEditor` 待补，目前调参必须进 PIE |
 | 内容资产 | **未创建**：`Content/` 里还没有 `UWeaponAnimDefinition`，新系统尚未在编辑器 / PIE 里跑过 |
@@ -1486,7 +1481,7 @@ Definition 切换过渡（见 §4.1「Definition 过渡（复用同一个过渡�
 - [x] MovementOffsetAnimator（输入转 aim 空间）
 - [x] JumpAnimator
 - [x] TiltAnimator
-- [x] 全部 animator 实现 `ResetState()` + 组件 `ResetAnimatorStates()`
+- [x] ~~全部 animator 实现 `ResetState()` + 组件 `ResetAnimatorStates()`~~ → **已删除**（零调用方；运行时状态只随 `LoadAnimDefinition` 重建丢弃）
 
 ### 里程碑 4：ADS 与 Pose 切换 —— 部分完成
 
@@ -1509,7 +1504,7 @@ Definition 切换过渡（见 §4.1「Definition 过渡（复用同一个过渡�
 - [x] params / 基类：per-animator `bool bAnchorDisplacement = false`（`UPROPERTY(EditAnywhere, BlueprintReadOnly)`），`Init` 读入并暴露 `GetAnchorDisplacement()` —— **里程碑 7 会把它下沉到 layer**
 - [x] `EvaluatePose`：本 Pose 本帧局部维护**一个**全局位移向量 `D = FVector::ZeroVector`（不写回表）；每层先用更新前的 `D` 按 `P_i = O_i⁻¹(A₀(AnchorName) + D) − L_i` 解析支点；随后（不以 anchor 查找成功为前提）开关 ON 时 `D += Outer.TransformVector(L_i)` 供后续层读取；本层开关不影响本层读取；结束时通过 `FVector& OutAnchorDisplacement` 返回最终 `D`
 - [x] `EvaluatePose` 额外产出/缓存全局 `D`：`EvaluateAllPoses` 结束时存入 `PoseAnchorDisplacements[PoseIndex]`（与 `PoseOutputs` 同序，`BuildRuntimeAnimators` 中按 `Poses.Num()` 初始化；每 Pose 一个 `FVector`，不按 anchor 名维护）；`Evaluate` 不新增第二返回值
-- [x] 组件新增 `OutputAnchorDisplacement`（`UPROPERTY(BlueprintReadOnly, VisibleAnywhere)`，派生只读读数）与 `TransitionFromAnchorDisplacement`；`SetTargetPose` 双冻结（`OutputTransform` + `OutputAnchorDisplacement`），alpha 归零；`LoadAnimDefinition` 恢复分支 / `BuildRuntimeAnimators` / `ResetAnimatorStates` 同步重置
+- [x] 组件新增 `OutputAnchorDisplacement`（`UPROPERTY(BlueprintReadOnly, VisibleAnywhere)`，派生只读读数）与 `TransitionFromAnchorDisplacement`；`SetTargetPose` 双冻结（`OutputTransform` + `OutputAnchorDisplacement`），alpha 归零；`LoadAnimDefinition` 恢复分支 / `BuildRuntimeAnimators` 同步重置
 - [x] Blend 时 `D_α = BlendAnchorDisplacements(TransitionFromAnchorDisplacement, GetPoseAnchorDisplacement(TargetPoseIndex), PoseTransitionAlpha)`（`FMath::Lerp` 语义，ε 短路与 `BlendTransforms` 一致）；NaN / `!(TransitionTime > eps)` 瞬切与 Transform 一致（瞬切直取目标 `D`）；完成时 `OutputAnchorDisplacement = PoseAnchorDisplacements[ActivePoseIndex]`
 - [x] 所有 anchor 共享同一 `D`（一起平移）；未配/未命中 anchor 与 `bActive=false` 不阻断 `D` 更新（`L=0` 时累加量为 0）；开关不回溯影响前序层
 - [x] 加载期校验：保留缺失锚点名 Warning（`MissingAnchors`）；**不新增**“开关 ON 但无有效 anchor” Warning（全局 `D` 下开关 ON 仍推动其它 anchor）
@@ -1547,7 +1542,7 @@ Definition 切换过渡（见 §4.1「Definition 过渡（复用同一个过渡�
 - [x] **两层开关**：layer `bEnabled`（本 Pose 用不用这一层）+ params `bActive`（效果整体静音）；两者都是 identity 层，合成数学无分支；mute 不停积分、不停事件
 - [x] **加载期校验**：池条目名空 / 重复；params 空 / 类不可用；层引用未知条目（列出池里现有名字）；缺失锚点名；未被任何 Pose 引用的条目（仍求值、仍收事件）；同一 Pose 重复引用同一条目（允许 + Verbose）
 - [ ] **编辑器（代码已加）**：`UWeaponAnimDefinition` / `UWeaponAnimComponent` 各加 `UFUNCTION() TArray<FString> GetAnimatorNameOptions() const` 与 `GetAnchorNameOptions() const`，层的 `AnimatorName` / `AnchorName` 分别加对应的 `meta=(GetOptions=...)`；**需实机确认 5.8 能否从资产内 struct 数组解析到资产上的函数**，不行则退化到 `IPropertyTypeCustomization` 或仅加载期校验
-- [x] **事件 / 查询**：`RebuildAnimatorCaches` 与 `FindAnimatorsByClass` 改遍历池（每个条目一次 / 一个实例）；`ResetAnimatorStates` 改遍历池
+- [x] **事件 / 查询**：`RebuildAnimatorCaches` 与 `FindAnimatorsByClass` 改遍历池（每个条目一次 / 一个实例）
 - [x] **文档**：`AGENT.md` 架构不变量 + 两份文档同步（Hierarchy、pose 定义、求值次数不变量、anchor 归属）
 - [ ] **回归**：§5.4 第 1~14 条（合成数学，语义不变）+ 第 15~22 条（Blend）+ 新增第 23~29 条（共享条目只求值一次 / `bEnabled` / per-layer anchor / 未知引用 / 纯函数 / 事件扇出）
 - [x] 迁移负担：`Content/` 里没有 `UWeaponAnimDefinition` 资产，无存量数据要转换
@@ -1590,7 +1585,7 @@ Definition 切换过渡（见 §4.1「Definition 过渡（复用同一个过渡�
 | Kick 无恢复 | 已修 | kick 结束后显式恢复曲线残留值（`FWeaponFireKickStruct::LocationRecoverDrive` / `RotationRecoverDrive` → `FWeaponValueDriver`，见 §4.7） |
 | 渐进偏移被曲线 gate | 已修 | 改为「每发后累积 `AccumulateTime`」，与 kick 曲线解耦 |
 | Kick / Gradual 拆分 | 已改 | 原 `UWeaponAnimator_Recoil` 拆成 `UWeaponFireAnimator_Kick`（单次开火）+ `UWeaponFireAnimator_Gradual`（持续开火）；两者都实现 `IWeaponFireAnimator`，Pose 里各挂一层即可；合成从「相加」变成「链式相乘」（二阶差异） |
-| 换枪丢 Pose / 状态 | 已修 | `LoadAnimDefinition` 按名字保留当前 Pose；`ResetAnimatorStates()` 只清状态 |
+| 换枪丢 Pose / 状态 | 已修 | `LoadAnimDefinition` 按名字保留当前 Pose；旧池整体重建 |
 | Definition 切换过渡 | **已实现（待编译 / 手算验证）** | `LoadAnimDefinition(Definition = nullptr, LerpTime = 0.f)`：目标 Definition 参数（`nullptr` = 用已配置 / 蓝图初始值；非空 = 写入 `AnimDefinition` 后加载）+ 线性过渡。**复用 `SetTargetPose` 的同一个过渡槽**（快照 = 重建前的最终输出；不新增第二层 Blend / Pose 层中间量 / 首帧守卫）：旧配置整体丢弃、不再求值、不保留旧过渡状态，后续 Blend 只以快照为基准；目标 profile 从下一帧起实时求值；`LerpTime = 0`（或 `<= 0` / NaN）⇒ **不走插值直接瞬切**，首次加载用 `LerpTime = 0`；过渡中再切换恒连续（代价：上一次过渡剩余时长被丢弃）；`D` 同 alpha 线性插值、端点精确，`Anchors` 表整体替换不参与 Blend。见 §4.1 |
 | `BeginPlay` 之前的事件 | 已修 | 事件入口丢弃并 Warning 一次；`IsInitialized()` 可查 |
 | 锚点未命中静默退化 | 已修 | 加载期收集缺失锚点名，去重后统一 Warning |

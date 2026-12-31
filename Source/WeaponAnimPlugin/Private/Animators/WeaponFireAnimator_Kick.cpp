@@ -188,17 +188,3 @@ FTransform UWeaponFireAnimator_Kick::Evaluate(const FWeaponAnimEvalSpec& Spec)
 
 	return Super::Evaluate(Spec);
 }
-
-void UWeaponFireAnimator_Kick::ResetState()
-{
-	Super::ResetState();
-
-	KickTarget = FVector::ZeroVector;
-	KickRotationTarget = FRotator::ZeroRotator;
-	KickStartOffset = FVector::ZeroVector;
-	KickStartRotation = FRotator::ZeroRotator;
-	CurrentOffset = FVector::ZeroVector;
-	CurrentRotation = FRotator::ZeroRotator;
-	CurrentKickTime = 0.f;
-	bIsPlayingKick = false;
-}

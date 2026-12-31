@@ -75,13 +75,3 @@ FTransform UWeaponAnimator_Proximity::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	                              /*bTimeIsNormalized*/ true, /*bValueIsNormalized*/ false);
 	return Super::Evaluate(Spec);
 }
-
-void UWeaponAnimator_Proximity::ResetState()
-{
-	Super::ResetState();
-
-	// Back to the neutral state: no obstacle, no retract, no smoothed residual.
-	const float SafeMaxDistance = GetSafeMaxDistance(Params.MaxDistance);
-	TargetDistance = SafeMaxDistance;
-	CurrentDistance = SafeMaxDistance;
-}

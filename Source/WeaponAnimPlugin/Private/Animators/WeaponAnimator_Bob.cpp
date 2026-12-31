@@ -88,14 +88,3 @@ FTransform UWeaponAnimator_Bob::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	Output = FTransform(CurrentBobRotation, CurrentBobOffset, FVector::OneVector);
 	return Super::Evaluate(Spec);
 }
-
-void UWeaponAnimator_Bob::ResetState()
-{
-	Super::ResetState();
-
-	BlendAlpha = 0.f;
-	CurrentBobOffset = FVector::ZeroVector;
-	CurrentBobRotation = FRotator::ZeroRotator;
-	BobPhase = 0.f;
-	NoisePhase = 0.f;
-}

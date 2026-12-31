@@ -39,7 +39,6 @@ class WEAPONANIMPLUGIN_API UWeaponAnimator_MovementOffset : public UWeaponAnimat
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
-	virtual void ResetState() override;
 
 protected:
 	UPROPERTY()

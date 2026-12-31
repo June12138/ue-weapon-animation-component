@@ -63,7 +63,6 @@ class WEAPONANIMPLUGIN_API UWeaponAnimator_Proximity : public UWeaponAnimatorBas
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
-	virtual void ResetState() override;
 
 	/**
 	 * Sets the target raw distance in cm for this animator; the internal driver moves towards it.

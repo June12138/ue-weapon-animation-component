@@ -696,19 +696,6 @@ void UWeaponAnimComponent::LoadAnimDefinition(UWeaponAnimDefinition* Definition,
 	}
 }
 
-void UWeaponAnimComponent::ResetAnimatorStates()
-{
-	ForEachAnimator(RuntimeAnimators, [](UWeaponAnimatorBase& Animator)
-	{
-		Animator.ResetState();
-	});
-
-	// TransitionFromTransform is left alone: while a transition is running it is the frozen blend
-	// source that is still on screen, and outside a transition alpha is 1 and it is unused
-	OutputTransform = FTransform::Identity;
-	OutputAnchorDisplacement = FVector::ZeroVector;
-}
-
 void UWeaponAnimComponent::SetTargetPose(FName PoseName, float TransitionTime)
 {
 	const int32 FoundIndex = FindPoseIndex(PoseName);

@@ -59,7 +59,6 @@ class WEAPONANIMPLUGIN_API UWeaponJumpAnimator_Offset : public UWeaponAnimatorBa
 public:
 	virtual void Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams) override;
 	virtual FTransform Evaluate(const FWeaponAnimEvalSpec& Spec) override;
-	virtual void ResetState() override;
 
 	/** IWeaponJumpAnimator */
 	virtual void OnJumpStart() override;
