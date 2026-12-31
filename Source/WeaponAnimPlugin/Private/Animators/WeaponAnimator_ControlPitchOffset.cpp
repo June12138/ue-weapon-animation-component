@@ -24,8 +24,8 @@ void UWeaponAnimator_ControlPitchOffset::Init(const TInstancedStruct<FWeaponAnim
 
 FTransform UWeaponAnimator_ControlPitchOffset::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
-	const float CurrentPitch = FWeaponValueDriver::Drive(
-		PitchChannel, static_cast<float>(Spec.ControlRotation.Pitch), Spec.DeltaTime, Params.PitchDrive);
+	CurrentPitch = FWeaponValueDriver::Drive(CurrentPitch, static_cast<float>(Spec.ControlRotation.Pitch),
+	                                         Spec.DeltaTime, Params.PitchDrive);
 
 	float Alpha = 0.f;
 	if (const FRichCurve* Curve = Params.PitchAlphaCurve.GetRichCurveConst())
@@ -43,5 +43,5 @@ void UWeaponAnimator_ControlPitchOffset::ResetState()
 {
 	Super::ResetState();
 
-	PitchChannel = FWeaponDriveChannel();
+	CurrentPitch = 0.f;
 }

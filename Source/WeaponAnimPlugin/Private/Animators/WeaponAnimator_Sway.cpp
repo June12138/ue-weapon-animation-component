@@ -82,9 +82,9 @@ FTransform UWeaponAnimator_Sway::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	const FRotator TargetSway(TotalRotation[0], TotalRotation[1], TotalRotation[2]);
 
 	// The driver owns the smoothing: the params type selects the integrator (RInterpTo by
-	// default, which is what this animator always used).
-	const FRotator CurrentSway = FWeaponValueDriver::Drive(RotationChannels, TargetSway, Spec.DeltaTime,
-	                                                       Params.SwayDrive);
+	// default, which is what this animator always used). It only takes the current value and
+	// returns the next one; the state is this animator's.
+	CurrentSway = FWeaponValueDriver::Drive(CurrentSway, TargetSway, Spec.DeltaTime, Params.SwayDrive);
 
 	Output = FTransform(CurrentSway, FVector::ZeroVector, FVector::OneVector);
 	return Super::Evaluate(Spec);
@@ -94,10 +94,5 @@ void UWeaponAnimator_Sway::ResetState()
 {
 	Super::ResetState();
 
-	// Reset to the uninitialized spring state so the next spring update snaps to the target,
-	// matching the BlendSpace SpringDamper reset behaviour.
-	for (FWeaponDriveChannel& Channel : RotationChannels)
-	{
-		Channel = FWeaponDriveChannel();
-	}
+	CurrentSway = FRotator::ZeroRotator;
 }

@@ -33,7 +33,7 @@ void UWeaponFireAnimator_Gradual::Init(const TInstancedStruct<FWeaponAnimatorPar
 void UWeaponFireAnimator_Gradual::OnFire(FVector2D RecoilDirection)
 {
 	// The gradual offset is the same for every shot, so the recoil direction is not used here.
-	// Every shot restarts the window during which the offset keeps building, so a burst keeps
+	// Every shot restarts the window during which the alpha keeps building, so a burst keeps
 	// the weapon pushed away and a single shot only builds it for AccumulateTime.
 	AccumulateTimeLeft = FMath::Max(Params.AccumulateTime, 0.f);
 }
@@ -45,25 +45,17 @@ FTransform UWeaponFireAnimator_Gradual::Evaluate(const FWeaponAnimEvalSpec& Spec
 	// Keeps building while the burst is ongoing, then recovers once it is over
 	AccumulateTimeLeft = FMath::Max(AccumulateTimeLeft - DeltaTime, 0.f);
 
-	// The driver owns the smoothing: each phase uses its own params, so build and recover can
-	// select different integrators and rates.
-	if (AccumulateTimeLeft > 0.f)
-	{
-		FWeaponValueDriver::Drive(LocationChannels, Params.Gradual.GradualOffset, DeltaTime,
-		                          Params.Gradual.BuildDrive);
-		FWeaponValueDriver::Drive(RotationChannels, Params.Gradual.GradualRotationOffset, DeltaTime,
-		                          Params.Gradual.BuildDrive);
-	}
-	else
-	{
-		FWeaponValueDriver::Drive(LocationChannels, FVector::ZeroVector, DeltaTime,
-		                          Params.Gradual.RecoverDrive);
-		FWeaponValueDriver::Drive(RotationChannels, FRotator::ZeroRotator, DeltaTime,
-		                          Params.Gradual.RecoverDrive);
-	}
+	// The driver owns the smoothing and runs on a unitless alpha: each phase uses its own params, so
+	// build and recover can select different integrators and rates. Driving the alpha instead of the
+	// offset / rotation keeps the displacement (cm) and the rotation (degrees) on one progress.
+	const bool bIsBuilding = AccumulateTimeLeft > 0.f;
+	Alpha = FWeaponValueDriver::Drive(Alpha, bIsBuilding ? 1.f : 0.f, DeltaTime,
+	                                  bIsBuilding ? Params.Gradual.BuildDrive : Params.Gradual.RecoverDrive);
 
-	const FVector CurrentOffset = FWeaponValueDriver::GetVector(LocationChannels);
-	const FRotator CurrentRotation = FWeaponValueDriver::GetRotator(RotationChannels);
+	// The output is the configured offset / rotation scaled by the alpha, so both arrive together.
+	// The rotation is lerped component-wise (no normalization), like the legacy ease-out did.
+	const FVector CurrentOffset = FMath::Lerp(FVector::ZeroVector, Params.Gradual.GradualOffset, Alpha);
+	const FRotator CurrentRotation = FMath::Lerp(FRotator::ZeroRotator, Params.Gradual.GradualRotationOffset, Alpha);
 
 	Output = FTransform(CurrentRotation, CurrentOffset, FVector::OneVector);
 
@@ -74,7 +66,6 @@ void UWeaponFireAnimator_Gradual::ResetState()
 {
 	Super::ResetState();
 
-	FWeaponValueDriver::SetChannels(LocationChannels, FVector::ZeroVector);
-	FWeaponValueDriver::SetChannels(RotationChannels, FRotator::ZeroRotator);
+	Alpha = 0.f;
 	AccumulateTimeLeft = 0.f;
 }

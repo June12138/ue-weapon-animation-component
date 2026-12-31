@@ -138,13 +138,25 @@ struct WEAPONANIMPLUGIN_API FWeaponFireKickStruct
 	FWeaponKickAxisSampler Yaw = FWeaponKickAxisSampler(0.f, FFloatRange(-1.f, 1.f), EWeaponKickRecoilAxis::Horizontal);
 
 	/**
-	 * How whatever the curve left behind is driven back to zero once the kick is over.
+	 * How the residual displacement (cm) is driven back to zero once the kick is over.
 	 *
 	 * The params type selects the integrator (see FWeaponValueDriver); the type is filled in by
-	 * FWeaponFireKickParams, the rate keeps the default of the params struct it selects.
+	 * FWeaponFireKickParams, the rate keeps the default of the params struct it selects. The rotation
+	 * has its own params, because its values are in degrees and the integrator thresholds / clamps /
+	 * curves work on absolute values.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
-	TInstancedStruct<FWeaponDriveParamsBase> RecoverDrive;
+	TInstancedStruct<FWeaponDriveParamsBase> LocationRecoverDrive;
+
+	/**
+	 * How the residual rotation (degrees) is driven back to zero once the kick is over.
+	 *
+	 * Independently configurable from LocationRecoverDrive; the params type selects the integrator
+	 * (see FWeaponValueDriver); the type is filled in by FWeaponFireKickParams, the rate keeps the
+	 * default of the params struct it selects.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
+	TInstancedStruct<FWeaponDriveParamsBase> RotationRecoverDrive;
 };
 
 /** Kick animator params: the kick profile plus its timing / curve */
@@ -193,7 +205,8 @@ struct WEAPONANIMPLUGIN_API FWeaponFireKickParams : public FWeaponAnimatorParams
  * much of each authored amplitude is played; the curve table only shapes those sampled targets.
  *
  * Once the kick is over, the residual offset / rotation is driven back to zero by
- * FWeaponValueDriver with the params in FWeaponFireKickStruct::RecoverDrive.
+ * FWeaponValueDriver with the params in FWeaponFireKickStruct::LocationRecoverDrive (cm) and
+ * FWeaponFireKickStruct::RotationRecoverDrive (degrees).
  *
  * The progressive part of the legacy recoil lives in UWeaponFireAnimator_Gradual; a pose that wants
  * both simply chains both animators.
@@ -221,10 +234,9 @@ protected:
 	FVector KickStartOffset = FVector::ZeroVector;
 	FRotator KickStartRotation = FRotator::ZeroRotator;
 
-	/** Current offset: one channel per axis (X / Y / Z) */
-	FWeaponDriveChannel LocationChannels[3];
-	/** Current rotation: one channel per axis (Pitch / Yaw / Roll) */
-	FWeaponDriveChannel RotationChannels[3];
+	/** What this layer contributes right now; the driver is fed this and the result is written back */
+	FVector CurrentOffset = FVector::ZeroVector;
+	FRotator CurrentRotation = FRotator::ZeroRotator;
 
 	float CurrentKickTime = 0.f;
 	bool bIsPlayingKick = false;

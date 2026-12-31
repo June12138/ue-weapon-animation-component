@@ -80,7 +80,7 @@ protected:
 	FWeaponProximityParams Params;
 
 	/** Current smoothed distance in cm, driven towards TargetDistance */
-	FWeaponDriveChannel DistanceChannel;
+	float CurrentDistance = 0.f;
 
 	/** External target distance in cm; initialized to MaxDistance (no retract) */
 	float TargetDistance = 0.f;

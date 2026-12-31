@@ -45,8 +45,7 @@ void UWeaponAnimator_Proximity::Init(const TInstancedStruct<FWeaponAnimatorParam
 	// Default to no obstacle: the layer stays neutral until gameplay supplies a distance.
 	const float SafeMaxDistance = GetSafeMaxDistance(Params.MaxDistance);
 	TargetDistance = SafeMaxDistance;
-	DistanceChannel = FWeaponDriveChannel();
-	DistanceChannel.Value = SafeMaxDistance;
+	CurrentDistance = SafeMaxDistance;
 }
 
 void UWeaponAnimator_Proximity::SetProximityDistance(float Distance)
@@ -66,8 +65,7 @@ void UWeaponAnimator_Proximity::SetProximityDistance(float Distance)
 FTransform UWeaponAnimator_Proximity::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	// Smooth the raw distance before sampling: all six axes share the same transition shape.
-	const float CurrentDistance = FWeaponValueDriver::Drive(DistanceChannel, TargetDistance, Spec.DeltaTime,
-	                                                        Params.DistanceDrive);
+	CurrentDistance = FWeaponValueDriver::Drive(CurrentDistance, TargetDistance, Spec.DeltaTime, Params.DistanceDrive);
 
 	const float SafeMaxDistance = GetSafeMaxDistance(Params.MaxDistance);
 	const float NormalizedDistance = FMath::Clamp(CurrentDistance / SafeMaxDistance, 0.f, 1.f);
@@ -85,6 +83,5 @@ void UWeaponAnimator_Proximity::ResetState()
 	// Back to the neutral state: no obstacle, no retract, no smoothed residual.
 	const float SafeMaxDistance = GetSafeMaxDistance(Params.MaxDistance);
 	TargetDistance = SafeMaxDistance;
-	DistanceChannel = FWeaponDriveChannel();
-	DistanceChannel.Value = SafeMaxDistance;
+	CurrentDistance = SafeMaxDistance;
 }

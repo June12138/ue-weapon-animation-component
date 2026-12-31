@@ -42,43 +42,6 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveInterpParams : public FWeaponDriveParams
 };
 
 /**
- * FMath::SpringDamperSmoothing filter matching UBlendSpace's SpringDamper path.
- *
- * The smoothing time is divided by e when it reaches the spring (the BlendSpace convention),
- * the first positive update snaps to the input, and the output can be clamped/wrapped to
- * Min/Max and limited by MaxSpeed exactly like FFIRFilterTimeBased.
- */
-USTRUCT(BlueprintType)
-struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParamsBase
-{
-	GENERATED_BODY()
-
-	/** SpringDamper smoothing time in seconds (BlendSpace "Smoothing Time"); <= 0 bypasses the filter */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
-	float SmoothingTime = 0.5f;
-
-	/** 1 = critically damped, below 1 overshoots; matches FInterpolationParameter::DampingRatio */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
-	float DampingRatio = 0.5f;
-
-	/** Lower output bound in driver value units; the default is effectively unbounded */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-	float Min = -100000.f;
-
-	/** Upper output bound in driver value units; the default is effectively unbounded */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-	float Max = 100000.f;
-
-	/** Wrap the filter state around Min/Max instead of clamping (FBlendParameter::bWrapInput) */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-	bool bWrapInput = false;
-
-	/** Maximum speed in value units per second; 0 = unlimited (FInterpolationParameter::MaxSpeed) */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
-	float MaxSpeed = 0.f;
-};
-
-/**
  * Curve-driven rate: the curve maps the current value to the change per second.
  *
  * The step is RateCurve(CurrentValue) * DeltaTime, negated when the current value is above the
@@ -91,45 +54,27 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveCurveParams : public FWeaponDriveParamsB
 {
 	GENERATED_BODY()
 
-	/** Change per second as a function of the current value; sampled once per channel per frame */
+	/** Change per second as a function of the current value; sampled once per component per frame */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
 	FRuntimeFloatCurve RateCurve;
 };
 
 /**
- * Runtime state of one degree of freedom, owned by the caller.
+ * Drives a value towards a target, one call per degree of freedom per frame.
  *
- * The first-order modes only write Value and reset Velocity, so switching to the spring mode never
- * resumes from a stale velocity.
- */
-struct FWeaponDriveChannel
-{
-	float Value = 0.f;
-	float Velocity = 0.f;
-
-	/**
-	 * False until the first positive-delta spring update. Unlike the other modes, the spring
-	 * snaps to the target on that first update instead of ramping up from the previous value.
-	 * SetChannels marks it true, because an explicit value is a valid spring starting point.
-	 */
-	bool bSpringInitialized = false;
-};
-
-/**
- * Drives values towards a target, one call per degree of freedom per frame.
+ * Pure functions: every call takes the params, the current value and the target and returns the
+ * next value. The driver keeps nothing at all - no channel, no velocity, no initialization flag -
+ * so the caller owns whatever it feeds back in on the next frame and may change the params from
+ * frame to frame.
  *
- * Stateless: the caller owns the channels and passes the params on every call, so an animator may
- * even change the params from frame to frame. The params type selects the integrator:
+ * The params type selects the integrator:
  *
  *   FWeaponDriveLegacyEaseOutParams -> alpha = 1 - (1 - dt * Rate)^2, then a Lerp
  *   FWeaponDriveInterpParams        -> FMath::FInterpTo / VInterpTo / RInterpTo
- *   FWeaponDriveSpringParams        -> FMath::SpringDamperSmoothing with BlendSpace semantics
- *                                      (SmoothingTime / e, first-update snap, Min/Max clamp,
- *                                      optional wrap and MaxSpeed), one scalar channel at a time
- *   FWeaponDriveCurveParams         -> RateCurve(CurrentValue) * dt towards the target (negated
- *                                      above it, never passing it), one scalar channel at a time
+ *   FWeaponDriveCurveParams         -> RateCurve(Current) * dt towards the target (negated above
+ *                                      it, never passing it), one component at a time
  *
- * Empty or unknown params leave every channel untouched and return the current value.
+ * Empty or unknown params return the current value unchanged.
  */
 struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 {
@@ -139,21 +84,15 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 	 */
 	static float ComputeLegacyAlpha(float DeltaTime, float Rate);
 
-	static float Drive(FWeaponDriveChannel& Channel, float Target, float DeltaTime,
+	/** Next value of one degree of freedom */
+	static float Drive(float Current, float Target, float DeltaTime,
 	                   const TInstancedStruct<FWeaponDriveParamsBase>& Params);
 
-	/** The three channels are X / Y / Z */
-	static FVector Drive(FWeaponDriveChannel (&Channels)[3], const FVector& Target, float DeltaTime,
+	/** The components are X / Y / Z */
+	static FVector Drive(const FVector& Current, const FVector& Target, float DeltaTime,
 	                     const TInstancedStruct<FWeaponDriveParamsBase>& Params);
 
-	/** The three channels are Pitch / Yaw / Roll, the FRotator constructor order */
-	static FRotator Drive(FWeaponDriveChannel (&Channels)[3], const FRotator& Target, float DeltaTime,
+	/** The components are Pitch / Yaw / Roll */
+	static FRotator Drive(const FRotator& Current, const FRotator& Target, float DeltaTime,
 	                      const TInstancedStruct<FWeaponDriveParamsBase>& Params);
-
-	/** Overwrites the channels, clears their velocity and marks them as a valid spring start value */
-	static void SetChannels(FWeaponDriveChannel (&Channels)[3], const FVector& Value);
-	static void SetChannels(FWeaponDriveChannel (&Channels)[3], const FRotator& Value);
-
-	static FVector GetVector(const FWeaponDriveChannel (&Channels)[3]);
-	static FRotator GetRotator(const FWeaponDriveChannel (&Channels)[3]);
 };

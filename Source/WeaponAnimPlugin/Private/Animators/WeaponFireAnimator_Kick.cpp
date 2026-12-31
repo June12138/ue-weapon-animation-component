@@ -32,10 +32,11 @@ FWeaponFireKickParams::FWeaponFireKickParams()
 	// 1:1 association, read back by the component when it builds the animator
 	AssociatedAnimatorClass = UWeaponFireAnimator_Kick::StaticClass();
 
-	// The recover driver type is picked here, exactly like the animator class above; the rate keeps
-	// the default of the params struct it selects. The rest of the profile defaults live in
+	// The recover driver types are picked here, exactly like the animator class above; the rates keep
+	// the default of the params struct they select. The rest of the profile defaults live in
 	// FWeaponFireKickStruct's member initializers, so every field has exactly one owner.
-	Kick.RecoverDrive.InitializeAs<FWeaponDriveLegacyEaseOutParams>();
+	Kick.LocationRecoverDrive.InitializeAs<FWeaponDriveLegacyEaseOutParams>();
+	Kick.RotationRecoverDrive.InitializeAs<FWeaponDriveLegacyEaseOutParams>();
 }
 
 void UWeaponFireAnimator_Kick::Init(const TInstancedStruct<FWeaponAnimatorParamsBase>& InParams)
@@ -134,10 +135,10 @@ void UWeaponFireAnimator_Kick::OnFire(FVector2D RecoilDirection)
 	KickRotationTarget = FRotator(Pitch, Yaw, Roll);
 
 	// The kick is blended from whatever this layer contributes right now, so a shot that starts
-	// before the previous one recovered does not pop. The channels are the state; Output is only
-	// derived from them (and is forced to identity while the layer is muted).
-	KickStartOffset = FWeaponValueDriver::GetVector(LocationChannels);
-	KickStartRotation = FWeaponValueDriver::GetRotator(RotationChannels);
+	// before the previous one recovered does not pop. CurrentOffset / CurrentRotation are the
+	// state; Output is only derived from them (and is forced to identity while the layer is muted).
+	KickStartOffset = CurrentOffset;
+	KickStartRotation = CurrentRotation;
 
 	CurrentKickTime = 0.f;
 	bIsPlayingKick = true;
@@ -164,12 +165,9 @@ FTransform UWeaponFireAnimator_Kick::Evaluate(const FWeaponAnimEvalSpec& Spec)
 
 		const FTransform Shaped = SampleCurveTransform(Params.KickCurveTable, NormalizedTime, DeltaLocation, DeltaRotation, /*bTimeIsNormalized*/ true);
 
-		// The shaped value comes from the curve, not from a spring, so it overwrites the channels
-		const FVector BlendedOffset = KickStartOffset + Shaped.GetLocation();
-		const FRotator BlendedRotation = KickStartRotation + Shaped.GetRotation().Rotator();
-
-		FWeaponValueDriver::SetChannels(LocationChannels, BlendedOffset);
-		FWeaponValueDriver::SetChannels(RotationChannels, BlendedRotation);
+		// The shaped value comes from the curve, not from an integrator, so it overwrites the state
+		CurrentOffset = KickStartOffset + Shaped.GetLocation();
+		CurrentRotation = KickStartRotation + Shaped.GetRotation().Rotator();
 
 		if (CurrentKickTime >= Params.KickAnimTime)
 		{
@@ -180,13 +178,11 @@ FTransform UWeaponFireAnimator_Kick::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	else
 	{
 		// The kick has no explicit end state, so recover whatever the curve left behind. A curve
-		// that already returns to zero makes this a no-op.
-		FWeaponValueDriver::Drive(LocationChannels, FVector::ZeroVector, DeltaTime, Params.Kick.RecoverDrive);
-		FWeaponValueDriver::Drive(RotationChannels, FRotator::ZeroRotator, DeltaTime, Params.Kick.RecoverDrive);
+		// that already returns to zero makes this a no-op. Displacement and rotation have their own
+		// params: their units differ, so one integrator would not bring both back at the same pace.
+		CurrentOffset = FWeaponValueDriver::Drive(CurrentOffset, FVector::ZeroVector, DeltaTime, Params.Kick.LocationRecoverDrive);
+		CurrentRotation = FWeaponValueDriver::Drive(CurrentRotation, FRotator::ZeroRotator, DeltaTime, Params.Kick.RotationRecoverDrive);
 	}
-
-	const FVector CurrentOffset = FWeaponValueDriver::GetVector(LocationChannels);
-	const FRotator CurrentRotation = FWeaponValueDriver::GetRotator(RotationChannels);
 
 	Output = FTransform(CurrentRotation, CurrentOffset, FVector::OneVector);
 
@@ -201,8 +197,8 @@ void UWeaponFireAnimator_Kick::ResetState()
 	KickRotationTarget = FRotator::ZeroRotator;
 	KickStartOffset = FVector::ZeroVector;
 	KickStartRotation = FRotator::ZeroRotator;
-	FWeaponValueDriver::SetChannels(LocationChannels, FVector::ZeroVector);
-	FWeaponValueDriver::SetChannels(RotationChannels, FRotator::ZeroRotator);
+	CurrentOffset = FVector::ZeroVector;
+	CurrentRotation = FRotator::ZeroRotator;
 	CurrentKickTime = 0.f;
 	bIsPlayingKick = false;
 }

@@ -60,5 +60,6 @@ protected:
 	UPROPERTY()
 	FWeaponControlPitchOffsetParams Params;
 
-	FWeaponDriveChannel PitchChannel;
+	/** Smoothed pitch in degrees; the driver is fed this and the result is written back */
+	float CurrentPitch = 0.f;
 };

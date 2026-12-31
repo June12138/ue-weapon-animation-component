@@ -120,6 +120,6 @@ protected:
 	UPROPERTY()
 	FWeaponSwayParams Params;
 
-	/** Current sway: one channel per axis (Pitch / Yaw / Roll) */
-	FWeaponDriveChannel RotationChannels[3];
+	/** Current sway rotation (Pitch / Yaw / Roll); the driver is fed this and the result is written back */
+	FRotator CurrentSway = FRotator::ZeroRotator;
 };
