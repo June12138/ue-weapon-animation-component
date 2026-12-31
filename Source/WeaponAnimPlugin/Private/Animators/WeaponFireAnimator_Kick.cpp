@@ -3,9 +3,29 @@
 
 #include "Animators/WeaponFireAnimator_Kick.h"
 
+#include "Curves/RichCurve.h"
 #include "StructUtils/InstancedStruct.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogWeaponFireKick, Log, All);
+
+namespace
+{
+	/**
+	 * Default weight curve of an axis: the identity, a straight line of slope 1 through the origin, so
+	 * an unconfigured axis follows the recoil component linearly. Linear extrapolation keeps that
+	 * slope past the last key; the designer switches it to Constant when the response should saturate.
+	 * FRealCurve exposes the extrapolation as a public member (there is no setter).
+	 */
+	void InitIdentityWeightCurve(FRuntimeFloatCurve& WeightCurve)
+	{
+		FRichCurve& Curve = WeightCurve.EditorCurveData;
+		const FKeyHandle FirstKey = Curve.AddKey(0.f, 0.f);
+		const FKeyHandle LastKey = Curve.AddKey(1.f, 1.f);
+		Curve.SetKeyInterpMode(FirstKey, RCIM_Linear);
+		Curve.SetKeyInterpMode(LastKey, RCIM_Linear);
+		Curve.PostInfinityExtrap = RCCE_Linear;
+	}
+}
 
 FWeaponFireKickParams::FWeaponFireKickParams()
 {
@@ -28,13 +48,18 @@ void UWeaponFireAnimator_Kick::Init(const TInstancedStruct<FWeaponAnimatorParams
 	}
 }
 
-FWeaponKickAxisSampler::FWeaponKickAxisSampler(float InBaseValue, const FFloatRange& InRandomizedRange, float InRecoilPower,
+FWeaponKickAxisSampler::FWeaponKickAxisSampler()
+{
+	InitIdentityWeightCurve(RecoilWeightCurve);
+}
+
+FWeaponKickAxisSampler::FWeaponKickAxisSampler(float InBaseValue, const FFloatRange& InRandomizedRange,
                                                EWeaponKickRecoilAxis InRecoilAxis)
 	: BaseValue(InBaseValue)
 	, RandomizedRange(InRandomizedRange)
-	, RecoilPower(InRecoilPower)
 	, RecoilAxis(InRecoilAxis)
 {
+	InitIdentityWeightCurve(RecoilWeightCurve);
 }
 
 float FWeaponKickAxisSampler::SampleValue(const FVector2D& RecoilDirection) const
@@ -68,9 +93,18 @@ float FWeaponKickAxisSampler::SampleValue(const FVector2D& RecoilDirection) cons
 		return 0.f;
 	}
 
-	// Only a non-negative base reaches Pow, so an oblique direction can never produce a NaN weight
-	const float Weight = FMath::Sign(Component) * FMath::Pow(FMath::Abs(Component), RecoilPower);
-	return Amplitude * Weight;
+	// The curve of this axis is only authored in the first quadrant, so it is always sampled with the
+	// magnitude of the component and the sign is applied here: a negative component follows the same
+	// curve as its positive twin and only flips the direction of the kick. The magnitude itself is the
+	// default value of the evaluation, so a curve without keys keeps the weight linear.
+	const float Magnitude = FMath::Abs(Component);
+	float Share = Magnitude;
+	if (const FRichCurve* WeightCurve = RecoilWeightCurve.GetRichCurveConst())
+	{
+		Share = WeightCurve->Eval(Magnitude, Magnitude);
+	}
+
+	return Amplitude * FMath::Sign(Component) * Share;
 }
 
 void UWeaponFireAnimator_Kick::OnFire(FVector2D RecoilDirection)

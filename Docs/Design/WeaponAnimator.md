@@ -689,21 +689,25 @@ Kick 的 6 个自由度各配一个 `FWeaponKickAxisSampler`（`LocationX / Loca
 | --- | --- |
 | `BaseValue` | 该轴的基准幅度（位移 cm / 旋转 度） |
 | `RandomizedRange` | 每发采样一次的**加性**随机区间 `[Lower, Upper]`（不是对称 jitter） |
-| `RecoilPower` | 后座向量对幅度的缩放强度：`0` = 满幅度、向量只决定符号；`1` = 按采样值等比缩放；`>1` = 斜向 / 弱后座时衰减 |
+| `RecoilWeightCurve` | 该轴的权重曲线（`FRuntimeFloatCurve`）：`\|c\|` → 幅度份额，**每个轴一条**、互不共用 |
 | `RecoilAxis` | 该轴读向量的哪一部分：`None`（不跟随）/ `Horizontal`（`RecoilDirection.X`）/ `Vertical`（`RecoilDirection.Y`）/ `Length`（`RecoilDirection.Size()`，恒不为负） |
 
 ```
 Amplitude = BaseValue + Random(RandomizedRange)
 c         = Horizontal ? RecoilDirection.X : Vertical ? RecoilDirection.Y : Length ? RecoilDirection.Size() : 0
-Weight    = Sign(c) * |c| ^ RecoilPower
-Value     = Amplitude * Weight
+Value     = Amplitude                                              if RecoilAxis == None
+          = 0                                                      if c == 0
+          = Amplitude * Sign(c) * RecoilWeightCurve(|c|)           otherwise
 ```
 
-- `RecoilAxis == None` ⇒ `Weight = 1`，该轴保持配置幅度（与向量无关）；
+- `RecoilAxis == None` ⇒ 该轴保持配置幅度（与向量无关）；
 - 采样值 `c` 为 0（后座垂直于该轴；`Length` 时即没有后座）⇒ `Value = 0`；所以零向量 = 这一发没有后座，除 `None` 外的轴全部为 0；
+- **分量的符号决定方向，分量的模长交给本轴的权重曲线**：`FWeaponKickAxisSampler::RecoilWeightCurve` 把 `|c|` 映射成「幅度的份额」，**每个轴一条**（6 个自由度可以对同一发后座有不同响应）。**曲线只配置第一象限**：横轴恒为 `|c| ≥ 0`（单位 = 上游传进来的强度单位），负分量**不会**进曲线 —— 采样时取模长查曲线、符号在代码里乘回去；纵轴是幅度份额，也应保持非负。**默认是过原点、斜率 1 的直线 + 线性外推**（即权重 = `|c|`），所以不配置时就是线性：后座越强踢得越狠，比例对任何量级都一致；没有指数，也就没有幂在小数 / 大于 1 的后座下语义相反、`inf` / 负幂这些问题；
+- 想压缩 / 拉伸 / 饱和就改曲线，把外推改成 Constant 即「超过最后一个关键帧不再增长」；空曲线（无关键帧）等同默认；曲线的负半轴（横轴 < 0）永远不会被采样到；
+- 想整体调「后座对输出的影响强度」有两条路：改上游传进来的向量强度（整体缩放），或改本轴的 `BaseValue` / `RandomizedRange`（单轴缩放）；曲线只改**形状**；
 - 幅度正负由 `BaseValue` 决定：想让某轴**逆着**后座方向走，把 `BaseValue` 配成负数即可，不另设 invert 开关；
-- `Pow` 只吃非负底数、`c` 为 0 时提前返回 → 不会出现 NaN；
-- 向量由组件**原样转发**（不归一化），长度即强度（见“事件接口”里的 `RecoilDirection` 契约）。
+- 向量由组件**原样转发**（不归一化），长度即强度（见“事件接口”里的 `RecoilDirection` 契约）；
+- **已知遗留**：`Amplitude = BaseValue + Random` 的随机区间跨零时会翻转方向语义（默认 `Yaw / Roll / LocationY` 的 `BaseValue = 0` + 对称区间）。
 
 默认映射：`LocationX → None`（后坐后退与方向无关），`LocationY / Roll / Yaw → Horizontal`，`LocationZ / Pitch → Vertical`。默认幅度：`LocationX` 基值 −1、抖动 ±0.5；`Pitch` 基值 1、抖动 ±1；`Yaw` / `Roll` 抖动 ±1 / ±0.5。
 

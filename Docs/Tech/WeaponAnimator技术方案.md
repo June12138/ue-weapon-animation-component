@@ -778,7 +778,7 @@ class UWeaponFireAnimator_Kick : public UWeaponAnimatorBase, public IWeaponFireA
 };
 ```
 
-**`RecoilDirection` 契约**：这一发后座在瞄准平面内的向量，X = 水平（右为正）、Y = 垂直（上为正）。组件在 `Fire` 里**原样转发、不归一化**（归一化会把强度丢掉，sampler 的 `Length` 选项就没意义了），长度 = 这一发后座的强度；零向量（未传 / 传了 NaN）= “这一发没有后座”，读向量的轴全部为 0，只有 `RecoilAxis == None` 的轴保持配置幅度。Gradual 不使用这个参数。
+**`RecoilDirection` 契约**：这一发后座在瞄准平面内的向量，X = 水平（右为正）、Y = 垂直（上为正）。组件在 `Fire` 里**原样转发、不归一化**（归一化会把强度丢掉，sampler 的 `Length` 选项就没意义了），长度 = 这一发后座的强度；零向量（未传 / 传了 NaN）= “这一发没有后座”，读向量的轴全部为 0，只有 `RecoilAxis == None` 的轴保持配置幅度。sampler 的权重 = 分量符号 × 该轴 `FWeaponKickAxisSampler::RecoilWeightCurve` 对 `|c|` 的采样（默认线性斜率 1），见 §4.8。Gradual 不使用这个参数。
 
 规则：
 
@@ -1215,6 +1215,29 @@ Handlagging / BSSpringDamper 本身仍不进 driver（保留各自的逐轴状�
 3. 全部迁完后删基类 `ComputeInterpAlpha`。
 4. 验证（无需引擎场景）：三种模式分别与现有公式逐位对比，覆盖 `dt = 0`、距离极小、`Rate <= 0`、旋转 normalize 四类边界。
 
+### 4.8 Kick 轴采样器权重（符号 + 权重曲线）
+
+> **状态：已实现。** `FWeaponKickAxisSampler::SampleValue(const FVector2D& RecoilDirection)`，每发每轴调用一次；权威公式写在 `Public/Animators/WeaponFireAnimator_Kick.h` 的结构体注释里。
+
+**曾经有过 `RecoilPower`（幂），已删除。** 幂作用在 `Fire` 原样转发的未归一化 `|c|` 上时，`|c| = 1` 是不动点：`> 1` 对 `|c| < 1` 衰减、对 `|c| > 1` 放大，同一个参数在不同量级的后座下语义相反，比例还被指数放大（强度 0.5 与 2.0 的两把枪在 `p = 2` 下权重是 0.25 与 4）；`p = 0` / `p < 1` 在近垂直方向会阶跃或被放大成满幅度且符号随浮点噪声翻转；负 `p` / 非有限 `p` 会产出 `inf` / `NaN` 权重写进 `FWeaponDriveChannel`。要修好这些需要一个参考值 + 一堆钳制与兜底 —— 全部是额外的旋钮与分支，所以改成了**一条手调曲线**。
+
+**现在的公式**：
+
+```
+c     = Horizontal ? RecoilDirection.X : Vertical ? RecoilDirection.Y : |RecoilDirection|   // Length
+Value = Amplitude                                          if RecoilAxis == None
+      = 0                                                  if c == 0   (FMath::IsNearlyZero)
+      = Amplitude * Sign(c) * RecoilWeightCurve->Eval(|c|, |c|)   otherwise
+```
+
+- **形状完全交给 `FWeaponKickAxisSampler::RecoilWeightCurve`**（`FRuntimeFloatCurve`，**每个轴一条**、互不共用，与 `UWeaponAnimator_ControlPitchOffset::PitchAlphaCurve` 同一套用法）：**曲线只配置第一象限** —— 横轴恒为 `|c| ≥ 0`（单位 = 上游强度单位），负分量在采样时取模长、符号在代码里乘回去，永远不会进曲线；纵轴 = 幅度份额，也应保持非负。
+- **默认就是线性斜率**：sampler 的两个构造函数（默认构造 + 三参数构造）都调 `InitIdentityWeightCurve`，往 `EditorCurveData` 里加 `(0, 0)` / `(1, 1)` 两个 `RCIM_Linear` 关键帧并设 `RCCE_Linear` 后向外推（`FRealCurve::PostInfinityExtrap` 是 public 成员，无 setter）—— 即默认权重 = `|c|`，与“无曲线”逐位一致；把外推改成 `RCCE_Constant` 即“超过最后一个关键帧不再增长”（饱和）。因为只会用 `|c| ≥ 0` 采样，前向外推用不上，保持默认即可。
+- **空曲线 / 空指针 = 恒等**：`Eval(InTime, InDefaultValue)` 在无关键帧时返回传入的默认值，这里传的就是 `|c|` 本身；`GetRichCurveConst()` 返回空指针时直接用 `|c|`。所以不需要任何“是否配置了曲线”的分支。
+- **零值判定**回到 `FMath::IsNearlyZero(Component)`（绝对阈值）：默认线性权重下近垂直分量的权重本身就接近 0；曲线若想做死区，直接在 0 附近画 0 即可。
+- **增益仍然不走曲线**：整体缩放改上游传进来的向量强度，单轴缩放改该轴的 `BaseValue` / `RandomizedRange`。
+- **已知遗留**：`Amplitude = BaseValue + Random` 的随机区间跨零会翻转方向语义（默认 `Yaw / Roll / LocationY` 的 `BaseValue = 0` + 对称区间）。
+- `Content/` 里没有 `UWeaponAnimDefinition` 资产，无存量数据要迁移。
+
 ---
 ## 5. 数据生命周期与内存
 
@@ -1386,7 +1409,7 @@ Definition 切换过渡（见 §4.1「Definition 过渡（复用同一个过渡�
 | Animator | 驱动 | 备注 |
 | --- | --- | --- |
 | `UWeaponAnimator_FixedDelta` | 静态 | 被某个 Pose 的第 0 层引用即基座；每个姿态通常有自己的条目（`Base_Stand` / `Base_Crouch` / `Base_ADS`） |
-| `UWeaponFireAnimator_Kick` | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7。**已改**：播放改为从开火瞬间的快照混合（`起点 + (目标 − 起点) × 系数`），上一发未恢复的残留不再被覆盖，见 §4.6.4 |
+| `UWeaponFireAnimator_Kick` | `IWeaponFireAnimator::OnFire(FVector2D)` + `KickCurveTable` | **单次开火**的 kick：曲线整形 + 结束后显式恢复曲线残留值（不依赖曲线回到 0）；预设就是它自己的 `Kick` 配置。**已改**：kick 曲线从单条 `UCurveFloat`（`RecoilCurve`）换成 6 自由度 `UCurveTable`（行名 `X`/`Y`/`Z`/`Roll`/`Pitch`/`Yaw`），读表函数在 `UWeaponAnimatorBase`，见 §4.6。**已改**：幅度配置从「终点 Vector + 随机 Vector」换成**每个自由度一个 `FWeaponKickAxisSampler`**（基准值 + 加性随机区间 + 后座向量响应：`None` / `Horizontal` / `Vertical` / `Length`），每发在 `OnFire` 里采样一次；旧的 `KickOffset / KickOffsetJitter / KickRotationOffset / KickRotationOffsetJitter` 与基类的 `JitterVector / JitterRotator` 已删除；恢复阶段改走 `FWeaponValueDriver`（`FWeaponFireKickStruct::RecoverDrive`，默认 `FWeaponDriveLegacyEaseOutParams`），见 §4.7。**已改**：播放改为从开火瞬间的快照混合（`起点 + (目标 − 起点) × 系数`），上一发未恢复的残留不再被覆盖，见 §4.6.4。**已改**：`RecoilPower` 与参考值已删除，sampler 权重改为 `Sign(c) * RecoilWeightCurve(|c|)`（`FWeaponKickAxisSampler::RecoilWeightCurve`，每轴一条，默认线性斜率 1），见 §4.8 |
 | `UWeaponFireAnimator_Gradual` | `IWeaponFireAnimator::OnFire` | **持续开火**时逐渐位移 / 旋转：每发后累积 `AccumulateTime`（每发重置，连发时不会过期），之后恢复；不接曲线、不依赖 kick 是否可播。**已改**：从 Recoil 里拆出来成为独立 animator；构建与恢复改走 `FWeaponValueDriver`（`FWeaponFireGradualStruct::BuildDrive` 默认 `FWeaponDriveLegacyEaseOutParams` rate 2，`RecoverDrive` 默认 `FWeaponDriveLegacyEaseOutParams` rate 5，两者可分别配置不同类型 / 速率），见 §4.7 |
 | `UWeaponAnimator_Bob` | `Spec.DeltaTime` + `Spec.InputVector` | `IdleProfile` / `MoveProfile` 两套参数，用输入幅度作 alpha（平滑后）逐项插值；无阈值硬切、无独立 amplitude。**已修**：相位改为 `DeltaTime` 积分（见 4.5），不再有频率插值导致的波形噪声 |
 | `UWeaponAnimator_Sway` | `Spec.ControlRotationDelta` | `FWeaponValueDriver` 平滑（`SwayDrive`，默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`）+ 预设 clamp。每条轴一个 `FWeaponSwayAxis`（`Input` 选 `ControlRotationDelta` 分量、`Output` 选写入的旋转轴，累加到目标旋转；Pitch / Yaw / Roll 各一条）。**已修**：输入是 aim 局部空间四元数差算出的角速度（度/秒，最短弧），幅度不再随帧率变化、俯仰 ±90° 不再绕错轴。**典型共享条目**：站姿 / 蹲姿引用同一个 `Sway` |
