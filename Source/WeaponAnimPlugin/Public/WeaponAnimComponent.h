@@ -77,8 +77,9 @@ public:
 	 * outer transforms, so layer 0 is the base. A layer references a pool entry by name and
 	 * carries the per-pose anchor config (AnchorName / bAnchorDisplacement / bEnabled).
 	 * Editing this at runtime requires calling LoadAnimDefinition again to rebuild animators.
+	 * TitleProperty shows PoseName on the collapsed array row, right after "Index [n]".
 	 */
-	UPROPERTY(EditAnywhere, Category = "WeaponAnim")
+	UPROPERTY(EditAnywhere, Category = "WeaponAnim", meta = (TitleProperty = "PoseName"))
 	TArray<FWeaponPoseEntry> Poses;
 
 	// --- lifecycle ---

@@ -131,7 +131,13 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "Animators", meta = (TitleProperty = "AnimatorName"))
 	TArray<FWeaponAnimatorEntry> Animators;
 
-	UPROPERTY(EditDefaultsOnly, Category = "Poses")
+	/**
+	 * Every pose of this weapon: name plus ordered layers.
+	 *
+	 * TitleProperty shows PoseName on the collapsed array row, right after "Index [n]",
+	 * so the pose list can be read without expanding every entry.
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "Poses", meta = (TitleProperty = "PoseName"))
 	TArray<FWeaponPoseEntry> Poses;
 
 	/**
