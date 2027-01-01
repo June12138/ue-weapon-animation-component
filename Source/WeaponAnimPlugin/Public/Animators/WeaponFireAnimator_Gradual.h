@@ -25,7 +25,7 @@ struct WEAPONANIMPLUGIN_API FWeaponFireGradualStruct
 	/**
 	 * How the alpha follows 1 while the burst is ongoing.
 	 *
-	 * The params type selects the integrator (see FWeaponValueDriver); the type is filled in by
+	 * The params type selects the integrator (see WeaponValueDriver.h); the type is filled in by
 	 * FWeaponFireGradualParams, the rate keeps the default of the params struct it selects. The driven
 	 * value is a unitless alpha, so its thresholds / clamps / curves are in alpha space.
 	 */
@@ -36,7 +36,7 @@ struct WEAPONANIMPLUGIN_API FWeaponFireGradualStruct
 	 * How the alpha returns to 0 once the burst is over.
 	 *
 	 * Independently configurable from BuildDrive: the params type selects the integrator (see
-	 * FWeaponValueDriver); the type is filled in by FWeaponFireGradualParams, the rate keeps the
+	 * WeaponValueDriver.h); the type is filled in by FWeaponFireGradualParams, the rate keeps the
 	 * default of the params struct it selects.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Gradual")
@@ -71,7 +71,7 @@ struct WEAPONANIMPLUGIN_API FWeaponFireGradualParams : public FWeaponAnimatorPar
  * Event driven through IWeaponFireAnimator (OnFire), no curve table: the time base is
  * "accumulated over a burst", not a single normalized progress.
  *
- * Both phases are smoothed by FWeaponValueDriver on a single unitless alpha: building drives it
+ * Both phases are smoothed by their own driver on a single unitless alpha: building drives it
  * towards 1 with FWeaponFireGradualStruct::BuildDrive and recovering drives it towards 0 with
  * FWeaponFireGradualStruct::RecoverDrive, so the two phases can use different integrators / rates.
  * The output is Lerp(0, GradualOffset / GradualRotationOffset, Alpha), so the displacement and the
@@ -105,4 +105,10 @@ protected:
 	float Alpha = 0.f;
 	/** Time left during which the alpha keeps building; reset on every shot */
 	float AccumulateTimeLeft = 0.f;
+
+	/** Drivers of the two phases, created from the build / recover params in Init */
+	UPROPERTY(Transient)
+	TObjectPtr<UWeaponValueDriverBase> BuildDriver;
+	UPROPERTY(Transient)
+	TObjectPtr<UWeaponValueDriverBase> RecoverDriver;
 };

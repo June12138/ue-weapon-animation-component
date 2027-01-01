@@ -793,7 +793,7 @@ Rotation = Sample.Rotation      // 曲线值直接是度
 | Bob | ❌ | 相位连续（正弦 + 噪声），不是时间进度曲线 |
 | Sway / MovementOffset | ❌ | 输入驱动（朝向变化 / 移动输入），不是时间曲线 |
 | Jump / Tilt | 待定 | 状态机 + 插值率；后续可用“归一化进度曲线”替换线性 Lerp 的手感 |
-| Proximity | ✅ 绝对输出模式 | 曲线横轴为归一化距离（`Distance / MaxDistance`），纵轴直接是各轴 cm / 度输出（`bValueIsNormalized = false`）；距离先经 `FWeaponValueDriver` 平滑到外部目标 |
+| Proximity | ✅ 绝对输出模式 | 曲线横轴为归一化距离（`Distance / MaxDistance`），纵轴直接是各轴 cm / 度输出（`bValueIsNormalized = false`）；距离先经距离 driver（`UWeaponValueDriver_Interp`）平滑到外部目标 |
 
 ---
 
@@ -803,7 +803,7 @@ Rotation = Sample.Rotation      // 曲线值直接是度
 
 - **输入**：Blueprint 用 `FindAnimatorsByClass(UWeaponAnimator_Proximity::StaticClass())` 取得**池里**所有该类实例（每个池条目一个），对每个实例调用 `SetProximityDistance(Distance)`。共享条目只出现一次，不会因为被多个 Pose 引用而重复。
 - **距离语义**：`Distance` 是原始 cm，clamp 到 `[0, MaxDistance]`（0 = 贴墙，MaxDistance = 无回缩；`NaN` 按无回缩处理）。无墙时调用方传 `>= MaxDistance` 即可。
-- **平滑**：`TargetDistance` 先经 `FWeaponValueDriver::Drive`（`FWeaponProximityParams::DistanceDrive`，默认 `FWeaponDriveInterpParams`）平滑为当前距离，再 `T = Clamp(CurrentDistance / MaxDistance, 0, 1)` 采样曲线；6 个自由度共用同一条过渡。
+- **平滑**：`TargetDistance` 先经 `DistanceDriver->Drive`（由 `FWeaponProximityParams::DistanceDrive` 创建，默认 `FWeaponDriveInterpParams` ⇒ `UWeaponValueDriver_Interp`）平滑为当前距离，再 `T = Clamp(CurrentDistance / MaxDistance, 0, 1)` 采样曲线；6 个自由度共用同一条过渡。
 - **曲线**：`ProximityCurveTable` 用 `SampleCurveTransform`（`bTimeIsNormalized = true`，`bValueIsNormalized = false`），行名仍 `X / Y / Z / Roll / Pitch / Yaw`；横轴是归一化距离，纵轴直接是 cm / 度。
 - **初始**：`Init` 回到 `MaxDistance`（无障碍、无回缩）。
 - **重建后的旧引用**：按契约调用方不缓存查找结果，每次设置前重新 `FindAnimatorsByClass`；`LoadAnimDefinition` 重建后旧实例失去 `RuntimeAnimators` 引用，由 GC 正常回收。
@@ -812,126 +812,105 @@ Rotation = Sample.Rotation      // 曲线值直接是度
 
 # 值驱动器（ValueDriver）
 
-> **状态：已实现**（`Public/Animators/WeaponValueDriver.h` + `.cpp`）。已接入：`UWeaponFireAnimator_Kick` 的恢复分支（`FWeaponFireKickStruct::LocationRecoverDrive` / `RotationRecoverDrive`，位移与旋转各一套）、`UWeaponFireAnimator_Gradual` 的构建与恢复分支（`FWeaponFireGradualStruct::BuildDrive` / `RecoverDrive`，驱动单个 alpha）、`UWeaponAnimator_Sway`（`FWeaponSwayParams::SwayDrive`）；其余 animator 按“迁移顺序”逐个替换。
+> **状态：已实现**（`Public/Animators/WeaponValueDriver.h` + `.cpp`）。架构与 animator 同构：**params 半边（`TInstancedStruct` + 每模式一个 struct，硬编码 `AssociatedDriverClass`）+ UObject driver 半边**。已接入：`UWeaponFireAnimator_Kick` 的恢复分支（`LocationRecoverDrive` / `RotationRecoverDrive`，两个 driver 对象）、`UWeaponFireAnimator_Gradual` 的构建与恢复分支（`BuildDrive` / `RecoverDrive`，两个 driver 对象，驱动单个 alpha）、`UWeaponAnimator_Sway`（`SwayDrive`）、`UWeaponAnimator_Proximity`（`DistanceDrive`）、`UWeaponAnimator_ControlPitchOffset`（`PitchDrive`）。
 
 ## 动机
 
 8 个 animator 各自写了一套“让数值逼近目标”的逻辑，其中真正“恢复到 0”的只有 Kick / Gradual 的恢复分支，其余目标都不是 0：
 
-| Animator | 状态 | 目标 | 现在的积分器 |
+| Animator | 值 | 目标 | 现在的积分器 |
 | --- | --- | --- | --- |
-| Kick | `FVector` + `FRotator` 当前值 | 恢复分支 → 0；播放分支走曲线表（不进 driver） | ✅ `FWeaponValueDriver`（`FWeaponDriveLegacyEaseOutParams`） |
-| Gradual | 单个 `float`（alpha） | 构建 → 1；恢复 → 0；输出 = `Lerp(0, 配置偏移 / 旋转, alpha)` | ✅ `FWeaponValueDriver`（`BuildDrive` / `RecoverDrive`，默认均为 `FWeaponDriveLegacyEaseOutParams`，rate 2 / 5） |
-| Bob | `FVector` + `FRotator` | 每帧由相位算出的 target | 同上（位移 / 旋转两个 rate） |
-| Tilt | `FVector` + `float` | 按 `TiltDirection` 选 0 / Left / Right | 同上 |
-| Jump | `float` | 按状态机选 0 / Jump / MidAir / Land | 同上（rate 随状态切换） |
-| Sway | `FRotator` 当前值 | 输入算出的 target（无输入 = 0） | ✅ `FWeaponValueDriver`（默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`） |
-| MovementOffset | `FVector` + `float` | 输入算出的 target | `VInterpTo` + `FInterpTo` |
-| Handlagging / BSSpringDamper | 每轴 value + 弹簧状态 | 输入算出的 target | 二阶滤波（**不进 driver**） |
+| Kick | `FVector` + `FRotator` 当前值 | 恢复分支 → 0；播放分支走曲线表（不进 driver） | ✅ `UWeaponValueDriver_LegacyEaseOut`（`FWeaponDriveLegacyEaseOutParams`，位置 / 旋转各一个 driver） |
+| Gradual | 单个 `float`（alpha） | 构建 → 1；恢复 → 0；输出 = `Lerp(0, 配置偏移 / 旋转, alpha)` | ✅ `UWeaponValueDriver_LegacyEaseOut`（`BuildDrive` / `RecoverDrive`，默认均为 `FWeaponDriveLegacyEaseOutParams`，rate 2 / 5，两个 driver） |
+| Bob | `FVector` + `FRotator` | 每帧由相位算出的 target | 未迁移（位移 / 旋转两个 rate） |
+| Tilt | `FVector` + `float` | 按 `TiltDirection` 选 0 / Left / Right | 未迁移（rate 随状态切换） |
+| Jump | `float` | 按状态机选 0 / Jump / MidAir / Land | 未迁移（rate 随状态切换） |
+| Sway | `FRotator` 当前值 | 输入算出的 target（无输入 = 0） | ✅ `UWeaponValueDriver_Interp`（默认 `FWeaponDriveInterpParams` ⇒ `RInterpTo`） |
+| MovementOffset | `FVector` + `float` | 输入算出的 target | 未迁移（`VInterpTo` + `FInterpTo`） |
+| Proximity | `float` 当前距离 | 外部设定的 target 距离 | ✅ `UWeaponValueDriver_Interp`（默认 `FWeaponDriveInterpParams`） |
+| ControlPitchOffset | `float` 当前 pitch | `Spec.ControlRotation.Pitch` | ✅ `UWeaponValueDriver_Interp`（默认 `FWeaponDriveInterpParams`） |
+| Handlagging / BSSpringDamper | 每轴 value + 弹簧状态 | 输入算出的 target | 二阶滤波（**不进 driver**，保留各自的逐轴状态与输出映射） |
 
-共性是“**一阶逼近目标**”，不是“恢复到 0”，所以叫 **ValueDriver**；恢复只是 `Target = 0` 的特例。
+共性是“**让数值逼近目标**”，不是“恢复到 0”，所以叫 **ValueDriver**；恢复只是 `Target = 0` 的特例。
 
 ## 与引擎现成件的关系（不重复造轮子）
 
-积分器**全部用 UE 现成 API**，driver 只做分发 + 参数类型化 + 统一调用形状：
+积分器**全部用 UE 现成 API**，driver 类只负责持有状态、参数类型化与统一调用形状：
 
-| 模式 | 引擎 API |
+| 模式（driver 类） | 引擎 API |
 | --- | --- |
-| LegacyEaseOut | `FMath::InterpEaseOut(Current, Target, Clamp(dt * Rate, 0, 1), 2.f)`，与现有 `Lerp(Current, Target, 1 - (1 - a)²)` 等价 |
-| InterpTo | `FMath::FInterpTo` / `VInterpTo` / `RInterpTo` |
-| SpringDamper | `FMath::SpringDamperSmoothing(Value, Rate = 0, Target, 0, dt, SmoothingTime / e, DampingRatio)` + BlendSpace 的 Min-Max clamp / wrap / MaxSpeed；**每次调用都从零速度起步**（driver 不存速度） |
-| Curve | `FRichCurve::Eval(CurrentValue, 0.f) * dt`（`FRuntimeFloatCurve`，无关键帧时返回传入的默认值；关键帧区间外按外推模式，默认 Constant） |
+| `UWeaponValueDriver_LegacyEaseOut` | 显式 `1 - Square(1 - Clamp(dt * Rate, 0, 1))` + `Lerp`（见下） |
+| `UWeaponValueDriver_Interp` | `FMath::FInterpTo` / `VInterpTo` / `RInterpTo` |
+| `UWeaponValueDriver_Spring` | `FMath::SpringDamperSmoothing(Value, Velocity, Target, 0, dt, SmoothingTime / e, DampingRatio)` + BlendSpace 的 Min-Max clamp / wrap / MaxSpeed；**速度跨帧保存在 driver 的 `Velocity` 槽里** |
+| `UWeaponValueDriver_Curve` | `FRichCurve::Eval(CurrentValue, 0.f) * dt`（`FRuntimeFloatCurve`，无关键帧时返回传入的默认值；关键帧区间外按外推模式，默认 Constant） |
+| `UWeaponValueDriver_Identity` | 原样返回 Current（空 / 不可用 params 的兜底） |
 
-引擎里**没有**“策划可选模式 + 多态参数 + 统一调用形状”这层封装 —— 这正是 driver 要补的。**带跨帧状态的二阶滤波不进 driver**：`SpringMath` / Kismet 的 `FloatSpringInterp` / Handlagging / BSSpringDamper 都要跨帧携带速度（甚至 `PrevError`），由它们自己持有；driver 的 Spring 模式只做**从静止起步的一步**（见“边界语义”）。
+引擎里**没有**“策划可选模式 + 多态参数 + 统一调用形状”这层封装 —— 这正是 driver 要补的。带跨帧状态的积分器（Spring 的速度；将来的 Kismet `FloatSpringInterp` 需要 `PrevError` + `PrevVelocity`）现在有地方放状态了：**每个 driver 类自己持有所需形状的状态成员**，不需要在调用方约定固定形状的 channel。
 
 ## 类型
 
-照抄 animator 的 **params 半边**（`TInstancedStruct` + 每模式一个 struct），**不要 UObject 半边**：driver 无状态、不需要虚分发、不需要 GC 保活，所以逻辑是普通 `struct` + `static`。
+照抄 animator 的**两半**结构：
+
+- **params 半边**（纯数据，DA 里配）：`TInstancedStruct<FWeaponDriveParamsBase>` + 每模式一个 params struct，基类带 `AssociatedDriverClass`（`VisibleAnywhere`，每个具体 params 构造函数里写死 1:1 的 driver 类）。
+- **driver 半边**（UObject，运行时状态）：`UWeaponValueDriverBase`（`UCLASS(Abstract)`）+ 每个模式一个子类。状态（如 Spring 的 `Velocity`）是子类自己的普通成员；params 在 `Init` 里做**值拷贝**缓存。
 
 ```cpp
 // Public/Animators/WeaponValueDriver.h + Private/Animators/WeaponValueDriver.cpp
 
-/** 只做类型约束：跑哪个静态 driver 由具体 params 类型决定 */
+/** params 基类：只约束类型 + 携带 driver 类（照抄 AssociatedAnimatorClass） */
 USTRUCT(BlueprintType)
-struct WEAPONANIMPLUGIN_API FWeaponDriveParamsBase { GENERATED_BODY() };
-
-USTRUCT(BlueprintType)
-struct WEAPONANIMPLUGIN_API FWeaponDriveLegacyEaseOutParams : public FWeaponDriveParamsBase
+struct WEAPONANIMPLUGIN_API FWeaponDriveParamsBase
 {
     GENERATED_BODY()
-    /** alpha = 1 - (1 - dt * Rate)^2 + 逐轴 Lerp；非帧率无关（保留旧手感） */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-    float Rate = 5.f;
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Drive")
+    TSubclassOf<UWeaponValueDriverBase> AssociatedDriverClass;
 };
 
-USTRUCT(BlueprintType)
-struct WEAPONANIMPLUGIN_API FWeaponDriveInterpParams : public FWeaponDriveParamsBase
+// 具体 params：FWeaponDriveLegacyEaseOutParams / FWeaponDriveInterpParams /
+// FWeaponDriveSpringParams / FWeaponDriveCurveParams，字段与旧版相同；构造函数写
+// AssociatedDriverClass = UWeaponValueDriver_Xxx::StaticClass();
+
+UCLASS(Abstract)
+class WEAPONANIMPLUGIN_API UWeaponValueDriverBase : public UObject
 {
     GENERATED_BODY()
-    /** FMath::InterpTo / VInterpTo / RInterpTo；帧率无关 */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-    float Rate = 5.f;
+public:
+    /** 按 params 的 AssociatedDriverClass 创建并 Init；空 / 不可用类 ⇒ Identity driver（永不返回 null） */
+    static UWeaponValueDriverBase* Create(UObject* Outer,
+                                          const TInstancedStruct<FWeaponDriveParamsBase>& Params);
+
+    /** 保留一份 params 值拷贝，重置自身状态；子类必须调 Super::Init */
+    virtual void Init(const TInstancedStruct<FWeaponDriveParamsBase>& Params);
+
+    virtual float    Drive(float Current, float Target, float DeltaTime);
+    virtual FVector  Drive(const FVector& Current, const FVector& Target, float DeltaTime);   // X / Y / Z
+    virtual FRotator Drive(const FRotator& Current, const FRotator& Target, float DeltaTime); // Pitch / Yaw / Roll
+
+    /** 丢弃积分器记忆，下一帧从静止开始 */
+    virtual void Reset();
 };
 
-USTRUCT(BlueprintType)
-struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParamsBase
+/** Spring driver：params 值拷贝 + 逐分量速度状态 */
+UCLASS()
+class WEAPONANIMPLUGIN_API UWeaponValueDriver_Spring : public UWeaponValueDriverBase
 {
     GENERATED_BODY()
-    /** SpringDamper 平滑时间（秒，BlendSpace "Smoothing Time"）；传给弹簧时除以 e；<= 0 直接返回 Target */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
-    float SmoothingTime = 0.5f;
+protected:
+    UPROPERTY()
+    FWeaponDriveSpringParams Params;
 
-    /** 1 = 临界阻尼，< 1 在单步内会过冲；对应 FInterpolationParameter::DampingRatio */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
-    float DampingRatio = 0.5f;
-
-    /** 输出下限（driver 值单位；默认视为不限幅） */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-    float Min = -100000.f;
-
-    /** 输出上限（driver 值单位；默认视为不限幅） */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-    float Max = 100000.f;
-
-    /** 是否按 Min/Max 环绕而非 clamp（FBlendParameter::bWrapInput） */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-    bool bWrapInput = false;
-
-    /** 每秒最大变化速度（driver 值单位/秒）；0 = 不限速（FInterpolationParameter::MaxSpeed） */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
-    float MaxSpeed = 0.f;
-};
-
-USTRUCT(BlueprintType)
-struct WEAPONANIMPLUGIN_API FWeaponDriveCurveParams : public FWeaponDriveParamsBase
-{
-    GENERATED_BODY()
-    /** 每秒变化量关于「当前值」的曲线：横轴 = 当前值（带符号，不是到目标的距离），纵轴 = 每秒变化量（driver 值单位/秒）；无关键帧 = 不动 */
-    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-    FRuntimeFloatCurve RateCurve;
-};
-
-struct WEAPONANIMPLUGIN_API FWeaponValueDriver
-{
-    /** legacy alpha 的唯一归属；基类 ComputeInterpAlpha 转发到这里 */
-    static float ComputeLegacyAlpha(float DeltaTime, float Rate);
-
-    /** 纯函数：只收 params + 当前值 + 目标值，返回下一帧的值 */
-    static float    Drive(float Current, float Target, float DeltaTime,
-                          const TInstancedStruct<FWeaponDriveParamsBase>& Params);
-    static FVector  Drive(const FVector& Current, const FVector& Target, float DeltaTime,
-                          const TInstancedStruct<FWeaponDriveParamsBase>& Params);
-    static FRotator Drive(const FRotator& Current, const FRotator& Target, float DeltaTime,
-                          const TInstancedStruct<FWeaponDriveParamsBase>& Params);
+    /** 跨帧速度，逐分量一个槽（标量用 X） */
+    FVector3f Velocity = FVector3f::ZeroVector;
 };
 ```
 
-- **分量顺序**：位移是 X / Y / Z；旋转是 **Pitch / Yaw / Roll**（`FRotator` 构造参数顺序）。
-
-- **分发按 `Params.GetScriptStruct()` 指针比较**（不另设 Mode 枚举 / 函数指针）：模式 = params 类型，编辑器里是一个 struct 类型下拉，“Mode 说一种、字段却是另一种”这种非法组合不可表示；空 / 未知类型 ⇒ **返回 Current（值不变）**。
-- **纯函数，driver 不持有任何状态**：没有 channel、没有速度、没有初始化标记；调用方自己保存当前值并把结果写回去。Spring 模式因此只能是**从静止起步的一步**：它仍然给出阻尼弹簧式的逼近（`DampingRatio < 1` 时单步内可以过冲），但没有跨帧动量，过冲后不会像有状态滤波器那样回摆；需要真二阶效果的地方由 animator 自己持有速度。
-- **参数每调用传**：driver 不缓存配置，所以“每帧在两套参数间插值”（Handlagging 那种做法）将来也能直接用。
-- **默认值归属**：每个 animator params 的构造函数里 `InitializeAs<具体类型>()` 填默认（照抄 `AssociatedAnimatorClass` 在 params 构造函数里写死的做法），字段默认值写在各自 struct 的成员初始化器里。
+- **driver 不持有被驱动的值**：`Current` 归 animator（`CurrentSway` / `CurrentDistance` / `CurrentOffset` / `Alpha` / `CurrentPitch`），每次调用传进来、返回值写回去。这不只是风格：Kick 的曲线播放分支会直接从外部写 `CurrentOffset` / `CurrentRotation`，值如果也存进 driver 就会出现两份真相。driver 只存积分器的辅助记忆（速度、将来的 `PrevError` / 初始化标记）。
+- **一个 params 字段 = 一个 driver 对象 = 一条通道**：Kick 位置 / 旋转恢复各一个、Gradual 构建 / 恢复各一个。params 在 `Init` 里缓存，driver 运行期不换积分器；需要两套独立滤波就持有两个 driver 对象（**不要**一个 driver 每帧在两套 params 间切换）。代价是丢掉旧版的“参数每调用传”：将来要“每帧在两套参数间插值”需要给 driver 加 `SetParams`。
+- **无状态 driver 也对象化**：LegacyEaseOut / Interp / Curve / Identity 同样 `NewObject`，只是没有状态成员。这样调用形状统一为 `Driver->Drive(Current, Target, DeltaTime)`，不存在两套路径；空 / 未知 params ⇒ `UWeaponValueDriver_Identity`，行为与旧版“返回 Current”逐位一致。
+- **创建与生命周期**（照抄 `BuildRuntimeAnimators` 对 animator 类的校验）：`Create` 校验 `AssociatedDriverClass` 非空、`IsChildOf(UWeaponValueDriverBase)`、非 `CLASS_Abstract`，不合法 ⇒ 打 Warning 并回落到 Identity。animator 在 `Init` 里创建 driver，存进 `UPROPERTY(Transient) TObjectPtr<UWeaponValueDriverBase>` 成员（Outer 链不保活，必须 UPROPERTY）；**只**在 `Init` 里 `NewObject`，不用 `CreateDefaultSubobject`（BP animator 子类会把默认子对象写进资产）。driver 类不标 `Blueprintable`（不允许 BP 写积分器）。状态成员不是 UPROPERTY（不需要序列化 / GC）。
+- **求值次数**：每个通道每帧恰好求值一次（由 `Evaluate` 每帧一次保证）；带状态的 Spring 若被求值两次会以双倍速度推进。
+- **默认值归属**：每个 animator params 构造函数里 `InitializeAs<具体类型>()` 填默认，字段默认值写在各自 struct 的成员初始化器里；具体 params 构造函数只写 `AssociatedDriverClass`。
+- **分量顺序**：位移 X / Y / Z；旋转 **Pitch / Yaw / Roll**（`FRotator` 构造参数顺序）。
 
 ## 边界语义（必须逐位保留）
 
@@ -940,27 +919,27 @@ struct WEAPONANIMPLUGIN_API FWeaponValueDriver
 | LegacyEaseOut | alpha = 0 ⇒ Current | 正常 Lerp | ⇒ Current | 逐分量 Lerp，不 normalize |
 | InterpTo（float / vector） | `Dist * Clamp(dt * Rate, 0, 1) = 0` ⇒ Current | 跳 **Target** | 跳 **Target** | — |
 | InterpTo（rotator） | 显式 `dt == 0` ⇒ **Current** | `Current == Target` ⇒ Current；delta 近似 0 ⇒ Target | 跳 Target | delta `GetNormalized()`、结果 `GetNormalized()` |
-| SpringDamper | `dt <= small` ⇒ **Current**（环绕除外） | 从零速度走一步，照常积分 | `SmoothingTime <= 0` ⇒ **Target** | 按三个分量分别处理，各自起步，不 normalize |
+| SpringDamper | `dt <= small` ⇒ **Current**（环绕除外），且**不推进速度** | 带速度照常积分 | `SmoothingTime <= 0` ⇒ **Target** | 按三个分量分别处理（各有速度槽），不 normalize |
 | Curve | `采样 * 0 = 0` ⇒ Current | 步长被钳到剩余距离 ⇒ 恰好落在 Target | — | 按三个分量分别处理，各自采样自己的当前值，不 normalize |
 
-**Spring 模式的步长**：`SmoothingTime <= 0` ⇒ 直接返回 Target；否则 `Value = Current`、`Rate = 0` 走一次 `SpringDamperSmoothing(..., SmoothingTime / e, DampingRatio)`，再按 `MaxSpeed` 限制本步变化、按 `Min` / `Max` clamp（`bWrapInput` 时改为先把 Current 环绕到 `Target ± (Max - Min) / 2` 且不 clamp）。**每次调用都从零速度起步** —— driver 不存速度，所以没有跨帧动量：`DampingRatio < 1` 的过冲只发生在单步内，过冲后不会回摆；BlendSpace 的“首次更新吸附 Target”也不存在（无状态可判断）。
+**Spring 模式的步长**：`SmoothingTime <= 0` ⇒ 直接返回 Target（不动速度）；否则按分量走一次 `SpringDamperSmoothing(Value, Rate = Velocity 槽, Target, 0, dt, SmoothingTime / e, DampingRatio)`，把新 `Rate` 写回速度槽，再按 `MaxSpeed` 限制本步变化、按 `Min` / `Max` clamp（`bWrapInput` 时改为先把 Current 环绕到 `Target ± (Max - Min) / 2` 且不 clamp）。**速度跨帧保留** ⇒ 真正有动量：`DampingRatio < 1` 时过冲后会回摆、能持续振荡。速度槽：向量 X / Y / Z、旋转 Pitch / Yaw / Roll、标量 X。`Min` / `Max` / `MaxSpeed` 只作用在输出值上、**不钳制速度**（值被 clamp 住时速度仍可能累积，直到目标回到范围内）—— 与 BlendSpace 的输出钳制一致。`Reset()` 把速度清零（`Init` 里也会调一次）。
 
 **Curve 模式的步长**：`Step = RateCurve(CurrentValue) * dt`，`Current > Target` 时取反；结果钳到 `[min(Current, Target), max(Current, Target)]` —— 步长只看曲线在当前值处的采样、不看剩余距离，不钳的话步长大于剩余距离时会越过目标并在两侧来回跳。曲线采样为负时会被同一个区间钳制吃掉（等价于停住），不会跑飞。横轴是**带符号的当前值**：恢复到 0 时横轴从起始值走到 0，很适合「离 0 越远越快 / 越慢」；当前值为负时走曲线负半轴（前向外推默认 Constant = 第一个关键帧的值），需要对称就把曲线画成偶函数或把前向外推改成 Linear。显式欧拉，轨迹随 dt 变化，不是帧率无关。
 
-> LegacyEaseOut **实现为显式 `1 - Square(1 - Alpha)`**（不是 `FMath::InterpEaseOut`，后者内部走 `Pow(1 - Alpha, 2)`，不保证与 `Square` 逐位一致）；行为优先于“用现成 API”，公式由 `FWeaponValueDriver::ComputeLegacyAlpha` 独占。
+> LegacyEaseOut **实现为显式 `1 - Square(1 - Alpha)`**（不是 `FMath::InterpEaseOut`，后者内部走 `Pow(1 - Alpha, 2)`，不保证与 `Square` 逐位一致）；行为优先于“用现成 API”，公式由 `FWeaponValueDriver::ComputeLegacyAlpha` 独占（`FWeaponValueDriver` 现在只剩这个静态公式工具，`UWeaponAnimatorBase::ComputeInterpAlpha` 继续转发到它）。
 
 ## 不纳入范围
 
-- **Handlagging / BSSpringDamper**：它们是二阶滤波器，职责是逐位复刻引擎 / BS 资产行为（`FloatSpringInterp` 的 stiffness / damping / mass / clamp / initialize-from-target、release 进度在两套参数间插值、固定 1/120 s 子步、`SpringDamperSmoothing` + MaxSpeed / Min-Max / wrap）。包进 driver 要么丢保真度，要么把 driver 变成物理库。
-- **带跨帧速度的弹簧**：driver 的 Spring 模式只做“从静止起步的一步”（见上）；真正的二阶滤波（跨帧速度 / `PrevError` / 首次吸附）不封装进 driver，需要的 animator 自己持有状态。
-- **Kick 的曲线播放阶段**：形状来自曲线表。
+- **Handlagging / BSSpringDamper**：仍以 animator 自己的形式存在（逐轴状态 + 输出映射 + 两套参数间插值 + 固定子步），职责是逐位复刻引擎 / BS 资产行为，包进通用 driver 要么丢保真度、要么把 driver 变成物理库。
+- **Kick 的曲线播放阶段**：形状来自曲线表，不进 driver。
+- 旧版本里“带跨帧速度的二阶滤波不进 driver”这条**已作废**：状态已经是 driver 类的一等公民。将来若要封装 Kismet `FloatSpringInterp` / `VectorSpringInterp`，做法是新增一个 `UWeaponValueDriver_SpringInterp` 子类（自己的 `PrevError` / `PrevVelocity` 状态成员 + 自己的 params struct），调用形状不变。
 
 ## 迁移顺序
 
-1. 落地 driver + 四个 params struct + 文档；`UWeaponAnimatorBase::ComputeInterpAlpha` 改成一行转发（公式单一归属），**不动任何 animator**。
-2. 逐个替换（每个是 1~2 行 + params 里把 `float XxxRate` 换成 `TInstancedStruct<FWeaponDriveParamsBase>`，默认填回现有 rate 与现有模式）：Kick 恢复分支 ✅ → Gradual（构建 + 恢复）→ Tilt → Jump → Bob → **Sway ✅**（`float SwayInterpolationRate` → `TInstancedStruct<FWeaponDriveParamsBase> SwayDrive`，默认 `FWeaponDriveInterpParams`，rate 5 = 原 `SwayInterpolationRate`）→ MovementOffset。
+1. 落地 driver 类型体系（params 半边 + `UWeaponValueDriverBase` + 五个 driver 类 + `Create` 工厂）；`UWeaponAnimatorBase::ComputeInterpAlpha` 保持一行转发到 `FWeaponValueDriver::ComputeLegacyAlpha`（公式单一归属）。
+2. 逐个替换（params 里 `TInstancedStruct<FWeaponDriveParamsBase>` 字段不变，animator 增加一个 `UPROPERTY(Transient) TObjectPtr<UWeaponValueDriverBase>` driver 成员、`Init` 里 `Create(this, ...)`、调用点改成 `Driver->Drive(Current, Target, DeltaTime)`）：**Kick 恢复 ✅**（两个 driver）、**Gradual ✅**（两个 driver）、**Sway ✅**、**Proximity ✅**、**ControlPitchOffset ✅**；未迁移：Tilt / Jump / Bob / MovementOffset。
 3. 全部迁完后删掉基类的 `ComputeInterpAlpha`。
-4. 验证：三种模式分别与现有公式逐位对比（含 `dt = 0`、距离极小、`Rate <= 0`、旋转 normalize 四类边界）。
+4. 验证：无状态 driver 与迁移前公式逐位对比（含 `dt = 0`、距离极小、`Rate <= 0`、旋转 normalize 四类边界）；Spring 与“手动持有 `Rate` 连续调用 `FMath::SpringDamperSmoothing`”逐位对比；状态跨帧保留 / 三槽互不串 / `Reset` 后等于从静止 / `dt <= small` 不推进速度。
 
 ---
 

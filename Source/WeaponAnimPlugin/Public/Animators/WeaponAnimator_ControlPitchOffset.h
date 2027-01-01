@@ -34,7 +34,7 @@ struct WEAPONANIMPLUGIN_API FWeaponControlPitchOffsetParams : public FWeaponAnim
 
 	/**
 	 * Smooths Spec.ControlRotation.Pitch towards its target before sampling the curve.
-	 * The params type selects the integrator (see FWeaponValueDriver); the type is filled in by
+	 * The params type selects the integrator (see WeaponValueDriver.h); the type is filled in by
 	 * FWeaponControlPitchOffsetParams, the rate keeps the default of the params struct it selects.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "ControlPitchOffset")
@@ -61,4 +61,8 @@ protected:
 
 	/** Smoothed pitch in degrees; the driver is fed this and the result is written back */
 	float CurrentPitch = 0.f;
+
+	/** Driver of the pitch channel, created from Params.PitchDrive in Init */
+	UPROPERTY(Transient)
+	TObjectPtr<UWeaponValueDriverBase> PitchDriver;
 };

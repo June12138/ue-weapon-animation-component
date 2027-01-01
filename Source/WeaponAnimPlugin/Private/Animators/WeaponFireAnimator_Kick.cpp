@@ -47,6 +47,9 @@ void UWeaponFireAnimator_Kick::Init(const TInstancedStruct<FWeaponAnimatorParams
 	{
 		Params = *Loaded;
 	}
+
+	LocationRecoverDriver = UWeaponValueDriverBase::Create(this, Params.Kick.LocationRecoverDrive);
+	RotationRecoverDriver = UWeaponValueDriverBase::Create(this, Params.Kick.RotationRecoverDrive);
 }
 
 FWeaponKickAxisSampler::FWeaponKickAxisSampler()
@@ -180,8 +183,8 @@ FTransform UWeaponFireAnimator_Kick::Evaluate(const FWeaponAnimEvalSpec& Spec)
 		// The kick has no explicit end state, so recover whatever the curve left behind. A curve
 		// that already returns to zero makes this a no-op. Displacement and rotation have their own
 		// params: their units differ, so one integrator would not bring both back at the same pace.
-		CurrentOffset = FWeaponValueDriver::Drive(CurrentOffset, FVector::ZeroVector, DeltaTime, Params.Kick.LocationRecoverDrive);
-		CurrentRotation = FWeaponValueDriver::Drive(CurrentRotation, FRotator::ZeroRotator, DeltaTime, Params.Kick.RotationRecoverDrive);
+		CurrentOffset = LocationRecoverDriver->Drive(CurrentOffset, FVector::ZeroVector, DeltaTime);
+		CurrentRotation = RotationRecoverDriver->Drive(CurrentRotation, FRotator::ZeroRotator, DeltaTime);
 	}
 
 	Output = FTransform(CurrentRotation, CurrentOffset, FVector::OneVector);

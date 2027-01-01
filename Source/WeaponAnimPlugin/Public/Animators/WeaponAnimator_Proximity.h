@@ -33,7 +33,7 @@ struct WEAPONANIMPLUGIN_API FWeaponProximityParams : public FWeaponAnimatorParam
 
 	/**
 	 * Smoothing applied to the distance between the external target and the curve sample.
-	 * The params type selects the integrator (see FWeaponValueDriver); the distance is driven
+	 * The params type selects the integrator (see WeaponValueDriver.h); the distance is driven
 	 * before it is normalized and sampled, so all six axes share one transition.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Proximity")
@@ -49,7 +49,7 @@ struct WEAPONANIMPLUGIN_API FWeaponProximityParams : public FWeaponAnimatorParam
  * returned (one instance per pool entry; a shared entry appears once and every entry is
  * evaluated every frame).
  *
- * Distance is stored per animator and smoothed internally by FWeaponValueDriver towards the
+ * Distance is stored per animator and smoothed internally by the distance driver towards the
  * externally set target; the smoothed distance is normalized by MaxDistance and sampled as an
  * absolute 6 degree-of-freedom curve.
  *
@@ -83,4 +83,8 @@ protected:
 
 	/** External target distance in cm; initialized to MaxDistance (no retract) */
 	float TargetDistance = 0.f;
+
+	/** Driver of the distance channel, created from Params.DistanceDrive in Init */
+	UPROPERTY(Transient)
+	TObjectPtr<UWeaponValueDriverBase> DistanceDriver;
 };

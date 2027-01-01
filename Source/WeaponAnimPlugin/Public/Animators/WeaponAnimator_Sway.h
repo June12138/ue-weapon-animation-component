@@ -89,7 +89,7 @@ struct WEAPONANIMPLUGIN_API FWeaponSwayParams : public FWeaponAnimatorParamsBase
 	/**
 	 * How the sway follows the aim input.
 	 *
-	 * The params type selects the integrator (see FWeaponValueDriver); the type is filled in by
+	 * The params type selects the integrator (see WeaponValueDriver.h); the type is filled in by
 	 * FWeaponSwayParams, the rate keeps the default of the params struct it selects.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Sway")
@@ -104,7 +104,7 @@ struct WEAPONANIMPLUGIN_API FWeaponSwayParams : public FWeaponAnimatorParamsBase
  * Spec.ControlRotationDelta is an angular velocity (degrees per second), so the amplitude does
  * not change with the real frame rate.
  *
- * The smoothing integrator is selected by FWeaponSwayParams::SwayDrive (see FWeaponValueDriver);
+ * The smoothing integrator is selected by FWeaponSwayParams::SwayDrive (see WeaponValueDriver.h);
  * the profile is this animator's own params, per-stance or ADS variants are separate poses.
  */
 UCLASS()
@@ -121,4 +121,8 @@ protected:
 
 	/** Current sway rotation (Pitch / Yaw / Roll); the driver is fed this and the result is written back */
 	FRotator CurrentSway = FRotator::ZeroRotator;
+
+	/** Driver of the sway channel, created from Params.SwayDrive in Init */
+	UPROPERTY(Transient)
+	TObjectPtr<UWeaponValueDriverBase> SwayDriver;
 };

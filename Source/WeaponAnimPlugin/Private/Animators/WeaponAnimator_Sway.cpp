@@ -62,6 +62,8 @@ void UWeaponAnimator_Sway::Init(const TInstancedStruct<FWeaponAnimatorParamsBase
 	{
 		Params = *Loaded;
 	}
+
+	SwayDriver = UWeaponValueDriverBase::Create(this, Params.SwayDrive);
 }
 
 FTransform UWeaponAnimator_Sway::Evaluate(const FWeaponAnimEvalSpec& Spec)
@@ -82,9 +84,9 @@ FTransform UWeaponAnimator_Sway::Evaluate(const FWeaponAnimEvalSpec& Spec)
 	const FRotator TargetSway(TotalRotation[0], TotalRotation[1], TotalRotation[2]);
 
 	// The driver owns the smoothing: the params type selects the integrator (RInterpTo by
-	// default, which is what this animator always used). It only takes the current value and
-	// returns the next one; the state is this animator's.
-	CurrentSway = FWeaponValueDriver::Drive(CurrentSway, TargetSway, Spec.DeltaTime, Params.SwayDrive);
+	// default, which is what this animator always used). The value is this animator's; the driver
+	// keeps whatever integrator memory it needs.
+	CurrentSway = SwayDriver->Drive(CurrentSway, TargetSway, Spec.DeltaTime);
 
 	Output = FTransform(CurrentSway, FVector::ZeroVector, FVector::OneVector);
 	return Super::Evaluate(Spec);

@@ -140,7 +140,7 @@ struct WEAPONANIMPLUGIN_API FWeaponFireKickStruct
 	/**
 	 * How the residual displacement (cm) is driven back to zero once the kick is over.
 	 *
-	 * The params type selects the integrator (see FWeaponValueDriver); the type is filled in by
+	 * The params type selects the integrator (see WeaponValueDriver.h); the type is filled in by
 	 * FWeaponFireKickParams, the rate keeps the default of the params struct it selects. The rotation
 	 * has its own params, because its values are in degrees and the integrator thresholds / clamps /
 	 * curves work on absolute values.
@@ -152,7 +152,7 @@ struct WEAPONANIMPLUGIN_API FWeaponFireKickStruct
 	 * How the residual rotation (degrees) is driven back to zero once the kick is over.
 	 *
 	 * Independently configurable from LocationRecoverDrive; the params type selects the integrator
-	 * (see FWeaponValueDriver); the type is filled in by FWeaponFireKickParams, the rate keeps the
+	 * (see WeaponValueDriver.h); the type is filled in by FWeaponFireKickParams, the rate keeps the
 	 * default of the params struct it selects.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Kick")
@@ -204,8 +204,8 @@ struct WEAPONANIMPLUGIN_API FWeaponFireKickParams : public FWeaponAnimatorParams
  * Every shot samples the six axis samplers once, so the recoil direction of the shot decides how
  * much of each authored amplitude is played; the curve table only shapes those sampled targets.
  *
- * Once the kick is over, the residual offset / rotation is driven back to zero by
- * FWeaponValueDriver with the params in FWeaponFireKickStruct::LocationRecoverDrive (cm) and
+ * Once the kick is over, the residual offset / rotation is driven back to zero by their recovery
+ * drivers with the params in FWeaponFireKickStruct::LocationRecoverDrive (cm) and
  * FWeaponFireKickStruct::RotationRecoverDrive (degrees).
  *
  * The progressive part of the legacy recoil lives in UWeaponFireAnimator_Gradual; a pose that wants
@@ -236,6 +236,12 @@ protected:
 	/** What this layer contributes right now; the driver is fed this and the result is written back */
 	FVector CurrentOffset = FVector::ZeroVector;
 	FRotator CurrentRotation = FRotator::ZeroRotator;
+
+	/** Recovery drivers, created from the recover params in Init */
+	UPROPERTY(Transient)
+	TObjectPtr<UWeaponValueDriverBase> LocationRecoverDriver;
+	UPROPERTY(Transient)
+	TObjectPtr<UWeaponValueDriverBase> RotationRecoverDriver;
 
 	float CurrentKickTime = 0.f;
 	bool bIsPlayingKick = false;

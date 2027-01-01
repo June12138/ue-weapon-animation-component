@@ -28,6 +28,9 @@ void UWeaponFireAnimator_Gradual::Init(const TInstancedStruct<FWeaponAnimatorPar
 	{
 		Params = *Loaded;
 	}
+
+	BuildDriver = UWeaponValueDriverBase::Create(this, Params.Gradual.BuildDrive);
+	RecoverDriver = UWeaponValueDriverBase::Create(this, Params.Gradual.RecoverDrive);
 }
 
 void UWeaponFireAnimator_Gradual::OnFire(FVector2D RecoilDirection)
@@ -49,8 +52,8 @@ FTransform UWeaponFireAnimator_Gradual::Evaluate(const FWeaponAnimEvalSpec& Spec
 	// build and recover can select different integrators and rates. Driving the alpha instead of the
 	// offset / rotation keeps the displacement (cm) and the rotation (degrees) on one progress.
 	const bool bIsBuilding = AccumulateTimeLeft > 0.f;
-	Alpha = FWeaponValueDriver::Drive(Alpha, bIsBuilding ? 1.f : 0.f, DeltaTime,
-	                                  bIsBuilding ? Params.Gradual.BuildDrive : Params.Gradual.RecoverDrive);
+	UWeaponValueDriverBase* Driver = bIsBuilding ? BuildDriver : RecoverDriver;
+	Alpha = Driver->Drive(Alpha, bIsBuilding ? 1.f : 0.f, DeltaTime);
 
 	// The output is the configured offset / rotation scaled by the alpha, so both arrive together.
 	// The rotation is lerped component-wise (no normalization), like the legacy ease-out did.

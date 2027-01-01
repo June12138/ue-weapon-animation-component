@@ -35,6 +35,8 @@ void UWeaponAnimator_Proximity::Init(const TInstancedStruct<FWeaponAnimatorParam
 		Params = *Loaded;
 	}
 
+	DistanceDriver = UWeaponValueDriverBase::Create(this, Params.DistanceDrive);
+
 	if (Params.MaxDistance <= 0.f)
 	{
 		UE_LOG(LogWeaponAnimProximity, Warning,
@@ -65,7 +67,7 @@ void UWeaponAnimator_Proximity::SetProximityDistance(float Distance)
 FTransform UWeaponAnimator_Proximity::Evaluate(const FWeaponAnimEvalSpec& Spec)
 {
 	// Smooth the raw distance before sampling: all six axes share the same transition shape.
-	CurrentDistance = FWeaponValueDriver::Drive(CurrentDistance, TargetDistance, Spec.DeltaTime, Params.DistanceDrive);
+	CurrentDistance = DistanceDriver->Drive(CurrentDistance, TargetDistance, Spec.DeltaTime);
 
 	const float SafeMaxDistance = GetSafeMaxDistance(Params.MaxDistance);
 	const float NormalizedDistance = FMath::Clamp(CurrentDistance / SafeMaxDistance, 0.f, 1.f);
