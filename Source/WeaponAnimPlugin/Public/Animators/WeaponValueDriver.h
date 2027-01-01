@@ -56,13 +56,15 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveInterpParams : public FWeaponDriveParams
 };
 
 /**
- * FMath::SpringDamperSmoothing filter matching UBlendSpace's SpringDamper path.
+ * Kismet SpringInterp parameters: the same spring model as UKismetMathLibrary::FloatSpringInterp /
+ * VectorSpringInterp (GenericSpringInterp).
  *
- * The smoothing time is divided by e when it reaches the spring (the BlendSpace convention), and the
- * output can be clamped / wrapped to Min/Max and limited by MaxSpeed exactly like
- * FFIRFilterTimeBased. The matching driver (UWeaponValueDriver_Spring) carries the velocity of each
- * component from frame to frame, so the value has momentum: it swings back after an overshoot.
- * With SmoothingTime <= 0 the driver returns the target unchanged.
+ * Stiffness is the spring angular frequency, CriticalDampingFactor 1 is critically damped
+ * (no oscillation) and 0 is undamped, Mass scales the inertia, and TargetVelocityAmount controls
+ * how much the velocity of a moving target is fed forward (1 follows the target without lag,
+ * 0 ignores target motion). The optional clamp stops each component at MinValue / MaxValue and
+ * zeroes a velocity that pushes into the bound; bInitializeFromTarget snaps the value to the
+ * target on the first step.
  */
 USTRUCT(BlueprintType)
 struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParamsBase
@@ -71,29 +73,37 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveSpringParams : public FWeaponDriveParams
 
 	FWeaponDriveSpringParams();
 
-	/** SpringDamper smoothing time in seconds (BlendSpace "Smoothing Time"); <= 0 returns the target */
+	/** Spring stiffness (angular frequency, rad/s); higher oscillates around the target faster */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
-	float SmoothingTime = 0.5f;
+	float Stiffness = 100.f;
 
-	/** 1 = critically damped, below 1 overshoots; matches FInterpolationParameter::DampingRatio */
+	/** 1 = critically damped (no oscillation), 0 = undamped; matches the Kismet spring parameter */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
-	float DampingRatio = 0.5f;
+	float CriticalDampingFactor = 1.f;
 
-	/** Lower output bound in driver value units; the default is effectively unbounded */
+	/** Mass multiplier; 0 freezes the spring (the value stays where it is) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-	float Min = -100000.f;
+	float Mass = 1.f;
 
-	/** Upper output bound in driver value units; the default is effectively unbounded */
+	/** How much the target's velocity is used (1 = follows a moving target without lag, 0 = ignores it) */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-	float Max = 100000.f;
+	float TargetVelocityAmount = 1.f;
 
-	/** Wrap the input around Target +/- (Max - Min) / 2 instead of clamping the output (FBlendParameter::bWrapInput) */
+	/** Clamp the output to [MinValue, MaxValue] and zero a velocity pushing into the bound */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
-	bool bWrapInput = false;
+	bool bClamp = false;
 
-	/** Maximum speed in value units per second; 0 = unlimited (FInterpolationParameter::MaxSpeed) */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive", meta = (ClampMin = "0"))
-	float MaxSpeed = 0.f;
+	/** Lower output bound used when bClamp is true (per component, in driver value units) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+	float MinValue = -1.f;
+
+	/** Upper output bound used when bClamp is true (per component, in driver value units) */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+	float MaxValue = 1.f;
+
+	/** Snap the value to the target on the first step */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Drive")
+	bool bInitializeFromTarget = false;
 };
 
 /**
@@ -140,9 +150,9 @@ struct WEAPONANIMPLUGIN_API FWeaponDriveCurveParams : public FWeaponDriveParamsB
  *   UWeaponValueDriver_Identity      -> returns the current value unchanged (also the fallback)
  *   UWeaponValueDriver_LegacyEaseOut -> alpha = 1 - (1 - dt * Rate)^2, then a Lerp
  *   UWeaponValueDriver_Interp        -> FMath::FInterpTo / VInterpTo / RInterpTo
- *   UWeaponValueDriver_Spring        -> FMath::SpringDamperSmoothing with BlendSpace semantics
- *                                       (SmoothingTime / e, Min/Max clamp, optional wrap and
- *                                       MaxSpeed), velocity carried across frames
+ *   UWeaponValueDriver_Spring        -> Kismet SpringInterp model (Stiffness / CriticalDampingFactor /
+ *                                       Mass / TargetVelocityAmount, optional clamp, first-step
+ *                                       snap); velocity and previous target carried across frames
  *   UWeaponValueDriver_Curve         -> RateCurve(Current) * dt towards the target (negated above
  *                                       it, never passing it), one component at a time
  */
@@ -226,20 +236,23 @@ protected:
 };
 
 /**
- * BlendSpace-style spring driver with cross-frame momentum.
+ * Kismet SpringInterp driver: the spring model of UKismetMathLibrary::FloatSpringInterp /
+ * VectorSpringInterp (GenericSpringInterp), stepped per component.
  *
- * SmoothingTime is divided by e before it reaches the spring, Min/Max clamp (or wrap) the value
- * and MaxSpeed limits the change, exactly like FFIRFilterTimeBased. Unlike a stateless step the
- * velocity of every component is carried from frame to frame, so the value has momentum: it swings
- * back after an overshoot and DampingRatio < 1 rings the way a damped spring does.
+ * Stiffness is the angular frequency (sqrt(Stiffness / Mass) / 2pi), CriticalDampingFactor 1 is
+ * critically damped and 0 undamped, TargetVelocityAmount feeds the velocity of a moving target
+ * forward, and bInitializeFromTarget snaps the value to the target on the first step. The state
+ * carries the velocity, the previous target and whether the previous target is valid - the same
+ * memory as FFloatSpringState / FVectorSpringState - so momentum, oscillation and target-velocity
+ * feed-forward all persist across frames.
  *
  * Vector and rotator channels step per component (the vector is not normalized), each component
- * with its own velocity slot: X / Y / Z for a vector, Pitch / Yaw / Roll for a rotator. A scalar
- * channel uses slot X.
+ * with its own velocity / previous-target slot: X / Y / Z for a vector, Pitch / Yaw / Roll for a
+ * rotator. A scalar channel uses slot X. The rotator is NOT a QuaternionSpringInterp (no
+ * shortest-arc / normalization).
  *
- * The output is clamped / wrapped to Min/Max after the spring step, which is what BlendSpace does;
- * the velocity itself is not clamped when the output is (a value held at the clamp can therefore
- * keep building velocity until the target comes back into range).
+ * The optional clamp is per component: a value at MinValue / MaxValue has a velocity that pushes
+ * into the bound zeroed, exactly like the Kismet clamp.
  */
 UCLASS()
 class WEAPONANIMPLUGIN_API UWeaponValueDriver_Spring : public UWeaponValueDriverBase
@@ -258,6 +271,12 @@ protected:
 
 	/** Velocity carried between frames, one slot per component (a scalar channel uses X) */
 	FVector3f Velocity = FVector3f::ZeroVector;
+
+	/** Previous target of the target-velocity feed-forward, one slot per component */
+	FVector3f PrevTarget = FVector3f::ZeroVector;
+
+	/** False until the first integrated step; mirrors FFloatSpringState::bPrevTargetValid */
+	bool bPrevTargetValid = false;
 };
 
 /**

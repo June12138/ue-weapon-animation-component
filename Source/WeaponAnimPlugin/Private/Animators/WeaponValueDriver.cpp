@@ -10,56 +10,60 @@ DEFINE_LOG_CATEGORY_STATIC(LogWeaponValueDriver, Log, All);
 namespace
 {
 	/**
-	 * One BlendSpace-style spring step of one component, carrying its velocity in / out.
+	 * One component of the Kismet SpringInterp step (GenericSpringInterp in KismetMathLibrary.cpp).
 	 *
-	 * SmoothingTime is divided by e before it reaches the spring, Min/Max clamp (or wrap) the
-	 * value and MaxSpeed limits the change, exactly like FFIRFilterTimeBased. The velocity is
-	 * read from VelocitySlot and written back after the step, so the momentum survives across
-	 * frames. dt <= small returns the current value without advancing the velocity.
+	 * The state is carried in Velocity / PrevTarget / bPrevTargetValid, the same memory as
+	 * FFloatSpringState / FVectorSpringState. bInitializeFromTarget snaps the value to the target on
+	 * the first call; the previous target feeds TargetVelocityAmount forward into the spring; the
+	 * optional clamp stops the value at MinValue / MaxValue and zeroes a velocity that pushes into
+	 * the bound, exactly like FloatSpringInterp / VectorSpringInterp.
 	 */
 	float DriveSpringComponent(float Current, float Target, float DeltaTime,
-	                           const FWeaponDriveSpringParams& SpringParams, float& VelocitySlot)
+	                           const FWeaponDriveSpringParams& SpringParams,
+	                           float& Velocity, float& PrevTarget, bool& bPrevTargetValid)
 	{
-		const float SmoothingTime = SpringParams.SmoothingTime;
-
-		// FFIRFilterTimeBased: WindowDuration <= 0 outputs the input unchanged.
-		if (SmoothingTime <= 0.f)
+		if (SpringParams.bInitializeFromTarget && !bPrevTargetValid)
 		{
-			return Target;
+			Current = Target;
 		}
 
-		// BlendSpace wraps the current value before the delta check.
-		const float Range = SpringParams.Max - SpringParams.Min;
-		if (SpringParams.bWrapInput && Range > 0.f)
+		if (DeltaTime > UE_SMALL_NUMBER)
 		{
-			const float HalfRange = Range * 0.5f;
-			Current = FMath::Wrap(Current, Target - HalfRange, Target + HalfRange);
+			if (!FMath::IsNearlyZero(SpringParams.Mass))
+			{
+				// Note that the old target was stored in PrevTarget
+				const float TargetVelocity = bPrevTargetValid
+					? (Target - PrevTarget) * (SpringParams.TargetVelocityAmount / DeltaTime)
+					: 0.f;
+				const float Omega = FMath::Sqrt(SpringParams.Stiffness / SpringParams.Mass); // angular frequency
+				const float Frequency = Omega / (2.0f * UE_PI);
+				FMath::SpringDamper(Current, Velocity, Target, TargetVelocity, DeltaTime, Frequency, SpringParams.CriticalDampingFactor);
+				PrevTarget = Target;
+				bPrevTargetValid = true;
+			}
 		}
 
-		// DeltaTime <= small returns the previous output and leaves the velocity untouched.
-		if (!(DeltaTime > UE_KINDA_SMALL_NUMBER))
+		if (SpringParams.bClamp)
 		{
-			return Current;
+			if (Current < SpringParams.MinValue)
+			{
+				Current = SpringParams.MinValue;
+				if (Velocity < 0.f)
+				{
+					Velocity = 0.f;
+				}
+			}
+			else if (Current > SpringParams.MaxValue)
+			{
+				Current = SpringParams.MaxValue;
+				if (Velocity > 0.f)
+				{
+					Velocity = 0.f;
+				}
+			}
 		}
 
-		float Value = Current;
-		float Rate = VelocitySlot;
-		FMath::SpringDamperSmoothing(Value, Rate, Target, 0.f, DeltaTime,
-		                             SmoothingTime / UE_EULERS_NUMBER, SpringParams.DampingRatio);
-		VelocitySlot = Rate;
-
-		if (SpringParams.MaxSpeed > 0.f)
-		{
-			Value = FMath::Clamp(Value, Current - SpringParams.MaxSpeed * DeltaTime, Current + SpringParams.MaxSpeed * DeltaTime);
-		}
-
-		// BlendSpace clamps the spring output unless the axis wraps its input.
-		if (!SpringParams.bWrapInput)
-		{
-			Value = FMath::Clamp(Value, SpringParams.Min, SpringParams.Max);
-		}
-
-		return Value;
+		return Current;
 	}
 
 	/**
@@ -237,27 +241,29 @@ void UWeaponValueDriver_Spring::Init(const TInstancedStruct<FWeaponDriveParamsBa
 void UWeaponValueDriver_Spring::Reset()
 {
 	Velocity = FVector3f::ZeroVector;
+	PrevTarget = FVector3f::ZeroVector;
+	bPrevTargetValid = false;
 }
 
 float UWeaponValueDriver_Spring::Drive(float Current, float Target, float DeltaTime)
 {
-	return DriveSpringComponent(Current, Target, DeltaTime, Params, Velocity.X);
+	return DriveSpringComponent(Current, Target, DeltaTime, Params, Velocity.X, PrevTarget.X, bPrevTargetValid);
 }
 
 FVector UWeaponValueDriver_Spring::Drive(const FVector& Current, const FVector& Target, float DeltaTime)
 {
-	// Per component with its own velocity slot; the vector is not normalized
-	return FVector(DriveSpringComponent(Current.X, Target.X, DeltaTime, Params, Velocity.X),
-	               DriveSpringComponent(Current.Y, Target.Y, DeltaTime, Params, Velocity.Y),
-	               DriveSpringComponent(Current.Z, Target.Z, DeltaTime, Params, Velocity.Z));
+	// Per component with its own state slot; the vector is not normalized
+	return FVector(DriveSpringComponent(Current.X, Target.X, DeltaTime, Params, Velocity.X, PrevTarget.X, bPrevTargetValid),
+	               DriveSpringComponent(Current.Y, Target.Y, DeltaTime, Params, Velocity.Y, PrevTarget.Y, bPrevTargetValid),
+	               DriveSpringComponent(Current.Z, Target.Z, DeltaTime, Params, Velocity.Z, PrevTarget.Z, bPrevTargetValid));
 }
 
 FRotator UWeaponValueDriver_Spring::Drive(const FRotator& Current, const FRotator& Target, float DeltaTime)
 {
-	// Pitch / Yaw / Roll use the X / Y / Z slots; per component, no normalization
-	return FRotator(DriveSpringComponent(static_cast<float>(Current.Pitch), static_cast<float>(Target.Pitch), DeltaTime, Params, Velocity.X),
-	                DriveSpringComponent(static_cast<float>(Current.Yaw), static_cast<float>(Target.Yaw), DeltaTime, Params, Velocity.Y),
-	                DriveSpringComponent(static_cast<float>(Current.Roll), static_cast<float>(Target.Roll), DeltaTime, Params, Velocity.Z));
+	// Pitch / Yaw / Roll use the X / Y / Z slots; per component, no normalization (not a quaternion spring)
+	return FRotator(DriveSpringComponent(static_cast<float>(Current.Pitch), static_cast<float>(Target.Pitch), DeltaTime, Params, Velocity.X, PrevTarget.X, bPrevTargetValid),
+	                DriveSpringComponent(static_cast<float>(Current.Yaw), static_cast<float>(Target.Yaw), DeltaTime, Params, Velocity.Y, PrevTarget.Y, bPrevTargetValid),
+	                DriveSpringComponent(static_cast<float>(Current.Roll), static_cast<float>(Target.Roll), DeltaTime, Params, Velocity.Z, PrevTarget.Z, bPrevTargetValid));
 }
 
 // --- UWeaponValueDriver_Curve ---
